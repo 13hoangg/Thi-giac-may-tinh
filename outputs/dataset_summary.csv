@@ -1,0 +1,21 @@
+﻿tap,mon,tong_anh,anh_nho(<224px),trung_cung_tap,trung_khac_tap_hoac_mon
+Test,Banh beo,128,4,0,0
+Test,Banh cuon,227,2,0,0
+Test,Banh mi,268,2,0,0
+Test,Banh xeo,235,2,0,0
+Test,Bun bo Hue,305,0,0,0
+Test,Bun rieu,229,2,0,0
+Test,Com tam,189,1,0,0
+Test,Goi cuon,171,2,0,0
+Test,Pho,162,1,0,0
+Test,Xoi xeo,105,2,0,0
+Train,Banh beo,444,9,0,0
+Train,Banh cuon,791,8,0,0
+Train,Banh mi,933,5,0,0
+Train,Banh xeo,819,8,0,0
+Train,Bun bo Hue,1058,11,0,0
+Train,Bun rieu,805,4,0,0
+Train,Com tam,654,6,0,0
+Train,Goi cuon,593,10,0,0
+Train,Pho,557,6,0,0
+Train,Xoi xeo,366,8,0,0

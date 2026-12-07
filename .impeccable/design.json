@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-10T17:36:00+07:00",
+  "title": "Design System: NutriVision AI",
+  "extensions": {
+    "colorMeta": {
+      "emerald-primary": {
+        "role": "primary",
+        "displayName": "Vitality Emerald",
+        "canonical": "#059669",
+        "tonalRamp": ["#022C22", "#064E3B", "#047857", "#059669", "#10B981", "#34D399", "#A7F3D0", "#ECFDF5"]
+      },
+      "coral-accent": {
+        "role": "secondary",
+        "displayName": "Macro Energy Coral",
+        "canonical": "#EA580C",
+        "tonalRamp": ["#431407", "#7C2D12", "#C2410C", "#EA580C", "#F97316", "#FB923C", "#FED7AA", "#FFF7ED"]
+      },
+      "indigo-vision": {
+        "role": "secondary",
+        "displayName": "Vision Indigo",
+        "canonical": "#6366F1",
+        "tonalRamp": ["#1E1B4B", "#312E81", "#4338CA", "#4F46E5", "#6366F1", "#818CF8", "#C7D2FE", "#EEF2FF"]
+      },
+      "text-ink": {
+        "role": "neutral",
+        "displayName": "Deep Slate Ink",
+        "canonical": "#0F172A",
+        "tonalRamp": ["#020617", "#0F172A", "#1E293B", "#334155", "#475569", "#64748B", "#CBD5E1", "#F8FAFC"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Hero headline and primary identity banner." },
+      "headline": { "displayName": "Headline", "purpose": "Section headers across Analysis, Menu, and Showcase tabs." },
+      "title": { "displayName": "Title", "purpose": "Card titles, dish names, and skill group titles." },
+      "body": { "displayName": "Body", "purpose": "Academic explanations, nutrition recommendations, and descriptions." },
+      "label": { "displayName": "Technical Label", "purpose": "Tabular numbers, geometric metrics (L_ppx, L_ppy, cnt_area, g_b), and macro values." }
+    },
+    "shadows": [
+      { "name": "resting-card", "value": "0 4px 16px -4px rgba(15, 23, 42, 0.05)", "purpose": "Default elevation for cards at rest." },
+      { "name": "interactive-lift", "value": "0 12px 26px -6px rgba(5, 150, 105, 0.14)", "purpose": "Hover elevation for interactive feature and menu cards." },
+      { "name": "hero-ambient", "value": "0 18px 36px -10px rgba(5, 150, 105, 0.24)", "purpose": "Hero header elevation." }
+    ],
+    "motion": [
+      { "name": "ease-out-expo", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Smooth, responsive micro-interaction easing." },
+      { "name": "duration-fast", "value": "180ms", "purpose": "Hover and focus transitions." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1440px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary CTA button with emerald-to-teal surface and subtle hover lift.",
+      "html": "<button class=\"ds-btn-primary\">Phân tích Bữa ăn AI</button>",
+      "css": ".ds-btn-primary { background: linear-gradient(135deg, #059669 0%, #10B981 100%); color: #FFFFFF; padding: 11px 22px; border-radius: 12px; border: none; font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; font-size: 0.94rem; cursor: pointer; box-shadow: 0 6px 16px -4px rgba(5, 150, 105, 0.32); transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-btn-primary:hover { transform: translateY(-2px); box-shadow: 0 12px 22px -6px rgba(5, 150, 105, 0.42); } .ds-btn-primary:focus-visible { outline: 2px solid #059669; outline-offset: 2px; }"
+    },
+    {
+      "name": "Precision Metric Card",
+      "kind": "card",
+      "refersTo": "card-surface",
+      "description": "Card displaying quantitative nutrition or geometric metrics with tabular numerals.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-title\">Tổng Năng Lượng</div><div class=\"ds-card-val\">645 <span>kcal</span></div></div>",
+      "css": ".ds-card { background: #FFFFFF; color: #0F172A; border: 1px solid #E2E8F0; border-top: 3px solid #EF4444; border-radius: 16px; padding: 18px 20px; box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.05); transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); } .ds-card:hover { transform: translateY(-2px); } .ds-card-title { font-size: 0.78rem; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; } .ds-card-val { font-size: 1.65rem; font-weight: 800; color: #0F172A; font-variant-numeric: tabular-nums; margin-top: 4px; } .ds-card-val span { font-size: 0.85rem; font-weight: 600; color: #475569; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Precision Culinary Lab",
+    "overview": "NutriVision AI kết hợp sự tươi mới, giàu sức sống của ẩm thực Việt Nam với độ chính xác định lượng của phòng thí nghiệm Thị giác Máy tính.",
+    "keyCharacteristics": [
+      "Bề mặt sáng trong trẻo với lưới thông tin phân tách bằng khoảng trắng và đường viền mảnh (1px solid #E2E8F0).",
+      "Hệ thống màu sắc ngữ nghĩa kép: màu thương hiệu định hướng hành động và màu đa lượng (Macro Colors) cố định.",
+      "Chuyển động vi mô (micro-interactions) có chủ đích (180ms–240ms), tự động tắt khi bật prefers-reduced-motion."
+    ],
+    "rules": [
+      { "name": "The Semantic Macro Lock Rule", "body": "Bốn màu chất dinh dưỡng (#EF4444 Calo, #3B82F6 Protein, #F59E0B Carbs, #8B5CF6 Fat) chỉ được phép dùng để biểu diễn đúng đại lượng dinh dưỡng tương ứng.", "section": "colors" },
+      { "name": "The High-Contrast Ink Rule", "body": "Trên mọi bề mặt thẻ sáng, văn bản chính bắt buộc dùng #0F172A và văn bản phụ dùng #475569.", "section": "colors" },
+      { "name": "The Tabular Numerals Rule", "body": "Mọi con số đo lường bắt buộc bật font-variant-numeric: tabular-nums.", "section": "typography" },
+      { "name": "The Two-Layer Container Rule", "body": "Tuyệt đối không lồng quá 2 cấp khung có viền (card-in-card-in-card).", "section": "elevation" }
+    ],
+    "dos": [
+      "Do giữ nguyên bảng màu ngữ nghĩa cố định cho 4 chất dinh dưỡng (#EF4444, #3B82F6, #F59E0B, #8B5CF6) ở mọi nơi xuất hiện.",
+      "Do sử dụng hàm render_html() cho mọi khối HTML tùy chỉnh trong src/app.py.",
+      "Do hỗ trợ đầy đủ @media (prefers-reduced-motion: reduce) và @media (max-width: 768px)."
+    ],
+    "donts": [
+      "Don't đặt nhãn phụ (eyebrow/kicker) dư thừa phía trên mọi tiêu đề nhỏ hoặc đánh số trang trí vô nghĩa.",
+      "Don't dùng đường viền trái/phải dày (border-left > 2px) kiểu mặc định trên mọi thẻ thông báo.",
+      "Don't làm thay đổi chữ ký hàm hoặc luồng tính toán của src/detect.py, src/volume.py, src/calorie.py và src/pipeline.py."
+    ]
+  }
+}

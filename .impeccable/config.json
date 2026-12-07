@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-05T18:01:30.395Z",
+        "reason": "User explicitly requested 100% Inter font across the entire web UI"
+      }
+    ]
+  }
+}

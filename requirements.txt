@@ -1,0 +1,13 @@
+# Core
+ultralytics>=8.3.0,<9
+opencv-python>=4.8.0
+numpy>=1.24.0
+pillow>=10.0.0
+
+# Web app (app.py dùng width="stretch" -> cần Streamlit >= 1.50)
+streamlit>=1.50.0,<2
+plotly>=5.18.0
+pandas>=2.0.0
+
+# Utilities (chỉ dùng cho script làm sạch dataset: check_dataset.py)
+imagehash>=4.3.0

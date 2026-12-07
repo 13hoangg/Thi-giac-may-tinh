@@ -1,0 +1,12 @@
+# Dữ liệu và mô hình nặng
+data/
+models/
+outputs/*.png
+*.pt
+*.pth
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
