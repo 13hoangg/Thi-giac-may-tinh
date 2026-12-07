@@ -1,11 +1,11 @@
-# 🔬 Phân vùng Thực thể Hình ảnh Món ăn Việt Nam, Ước lượng Thể tích Tính Calo và Gợi ý Dinh dưỡng
+# Phân vùng Thực thể Hình ảnh Món ăn Việt Nam, Ước lượng Thể tích Tính Calo và Gợi ý Dinh dưỡng
 
 > **Đồ án môn học Thị Giác Máy Tính & Xử Lý Ảnh**  
 > **Bài báo tham chiếu chính:** *Utilizing Mask R-CNN for Solid-Volume Food Instance Segmentation and Calorie Estimation* ([MDPI Applied Sciences 2022, 12(21), 10938](https://www.mdpi.com/2076-3417/12/21/10938#Calorie_Estimation_Approach))
 
 ---
 
-## 👥 Nhóm Thực hiện Đề tài
+##  Nhóm Thực hiện Đề tài
 
 | STT | Họ và tên | Mã sinh viên | Vai trò chuyên môn trong đề tài |
 | :-: | :--- | :---: | :--- |
@@ -15,7 +15,7 @@
 
 ---
 
-## 🔬 Luồng Kỹ thuật Xử lý Ảnh & Thị giác Máy tính (6 Công đoạn)
+## Luồng Kỹ thuật Xử lý Ảnh & Thị giác Máy tính (6 Công đoạn)
 
 Hệ thống giải quyết cả ảnh chụp **một món ăn đơn lẻ** lẫn **một mâm cơm gia đình Việt Nam nhiều món (Multi-object)** có che khuất và biến thiên ánh sáng:
 
@@ -39,7 +39,7 @@ Hệ thống giải quyết cả ảnh chụp **một món ăn đơn lẻ** lẫ
 
 ---
 
-## 🏗️ Cấu trúc Thư mục
+##  Cấu trúc Thư mục
 
 ```text
 Đề tài/
@@ -62,7 +62,7 @@ Hệ thống giải quyết cả ảnh chụp **một món ăn đơn lẻ** lẫ
 
 ---
 
-## 🚀 Cài đặt & Khởi chạy
+##  Cài đặt & Khởi chạy
 
 ```bash
 pip install -r requirements.txt
