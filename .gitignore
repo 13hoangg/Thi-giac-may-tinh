@@ -1,8 +1,43 @@
-# Dữ liệu và mô hình nặng
-data/
-models/
-outputs/*.png
-*.pt
+# Chặn bộ dữ liệu huấn luyện nặng (9.039 ảnh), chỉ giữ lại 10 ảnh mẫu nhẹ (~2.6 MB) cho Web Demo
+/data/*
+!/data/selected/
+/data/selected/*
+!/data/selected/Test/
+/data/selected/Test/*
+!/data/selected/Test/Banh beo/
+/data/selected/Test/Banh beo/*
+!/data/selected/Test/Banh beo/109.jpg
+!/data/selected/Test/Banh cuon/
+/data/selected/Test/Banh cuon/*
+!/data/selected/Test/Banh cuon/1002.jpg
+!/data/selected/Test/Banh mi/
+/data/selected/Test/Banh mi/*
+!/data/selected/Test/Banh mi/1006.jpg
+!/data/selected/Test/Banh xeo/
+/data/selected/Test/Banh xeo/*
+!/data/selected/Test/Banh xeo/1006.jpg
+!/data/selected/Test/Bun bo Hue/
+/data/selected/Test/Bun bo Hue/*
+!/data/selected/Test/Bun bo Hue/1.jpg
+!/data/selected/Test/Bun rieu/
+/data/selected/Test/Bun rieu/*
+!/data/selected/Test/Bun rieu/1004.jpg
+!/data/selected/Test/Com tam/
+/data/selected/Test/Com tam/*
+!/data/selected/Test/Com tam/10.jpg
+!/data/selected/Test/Goi cuon/
+/data/selected/Test/Goi cuon/*
+!/data/selected/Test/Goi cuon/10.jpg
+!/data/selected/Test/Pho/
+/data/selected/Test/Pho/*
+!/data/selected/Test/Pho/10.jpg
+!/data/selected/Test/Xoi xeo/
+/data/selected/Test/Xoi xeo/*
+!/data/selected/Test/Xoi xeo/1.jpg
+
+# Bỏ qua bản sao trùng lặp trong src/ và dữ liệu nội bộ của .agent
+/src/*.pt
+.agent/**/data/
 *.pth
 
 # Python
