@@ -1,6 +1,7 @@
 import os
 import sys
 import io
+import json
 import base64
 import importlib
 import html as html_lib
@@ -42,6 +43,10 @@ from pipeline import (
     render_overlay,
     build_image_comparison_html,
 )
+from cv_studio import (
+    run_cv_studio_pipeline,
+    build_cv_studio_canvas_html,
+)
 import ui_styles
 importlib.reload(ui_styles)
 from ui_styles import APP_CSS
@@ -81,9 +86,10 @@ SCENE_MODE_OPTIONS = {
 }
 
 NAV_VISION = "Nhận diện & Tính Calo"
+NAV_STUDIO = "Xử lý ảnh"
 NAV_MENU = "Gợi ý Thực đơn"
 NAV_EVAL = "Mô hình & Đánh giá"
-NAV_OPTIONS = [NAV_VISION, NAV_MENU, NAV_EVAL]
+NAV_OPTIONS = [NAV_VISION, NAV_STUDIO, NAV_MENU, NAV_EVAL]
 
 AUTO_DISH_CALIBRATION = {
     "Phở":        {"diameter_cm": 20.0, "depth_cm": 2.0},
@@ -263,6 +269,14 @@ def run_inference(
     return detections, dict(segmenter.last_timing_ms)
 
 
+@st.cache_data(show_spinner=False, max_entries=12)
+def run_cached_cv_studio(img_hash: str, params_json: str, _image_bytes: bytes) -> dict[str, Any]:
+    seg_m, _, cal_m, _, _ = load_pipeline()
+    bgr = load_image(img_hash, _image_bytes)
+    params_dict = json.loads(params_json)
+    return run_cv_studio_pipeline(bgr, params_dict, seg_m, cal_m)
+
+
 try:
     segmenter, volume_estimator, calorie_calc, seg_model_file, cls_model_file = load_pipeline()
 except FileNotFoundError as e:
@@ -288,7 +302,7 @@ target_kcal = daily_stats_pre["target_kcal"]
 # ══════════════════════════════════════════════════════════════
 # THANH ĐẦU TRANG TỐI GIẢN (TÊN DỰ ÁN + ĐIỀU HƯỚNG + HỒ SƠ & CẤU HÌNH)
 # ══════════════════════════════════════════════════════════════
-top_brand, top_nav, top_prof, top_cfg = st.columns([1.05, 2.55, 1.05, 0.72], gap="small", vertical_alignment="center")
+top_brand, top_nav, top_prof, top_cfg = st.columns([0.92, 3.12, 0.98, 0.66], gap="small", vertical_alignment="center")
 
 with top_brand:
     render_html('<div class="nv-brand"><h1 class="nv-brand-title">NutriVision AI</h1></div>')
@@ -942,32 +956,559 @@ if active_nav == NAV_VISION:
 
     else:
         if sample_map:
-            render_html('<div class="section-bar"><span class="sb-heading">Ảnh mẫu</span></div>')
-            featured_dishes = list(sample_map.items())[:5]
-            g_cols = st.columns(len(featured_dishes), gap="medium")
-            for idx, (col_obj, (dish_vi, meta)) in enumerate(zip(g_cols, featured_dishes)):
-                with col_obj:
-                    b64_thumb = load_sample_card_b64(meta["path"])
-                    render_html(f"""
-                    <div class="dish-photo-card">
-                        <img src="data:image/jpeg;base64,{b64_thumb}" alt="Ảnh mẫu {html_lib.escape(dish_vi)}">
-                        <div class="dpc-overlay">
-                            <span class="dpc-name">{html_lib.escape(dish_vi)}</span>
-                            <span class="dpc-kcal">{html_lib.escape(meta['kcal_hint'])}</span>
+            featured_dishes = list(sample_map.items())[:10]
+            render_html(f"""
+            <div class="section-bar">
+                <span class="sb-heading">Ảnh mẫu</span>
+                <span class="sb-note">{len(featured_dishes)} món Việt Nam</span>
+            </div>
+            """)
+            for row_start in range(0, len(featured_dishes), 5):
+                row_items = featured_dishes[row_start:row_start + 5]
+                g_cols = st.columns(5, gap="medium")
+                for offset, (col_obj, (dish_vi, meta)) in enumerate(zip(g_cols, row_items)):
+                    idx = row_start + offset
+                    with col_obj:
+                        b64_thumb = load_sample_card_b64(meta["path"])
+                        render_html(f"""
+                        <div class="dish-photo-card">
+                            <img src="data:image/jpeg;base64,{b64_thumb}" alt="Ảnh mẫu {html_lib.escape(dish_vi)}">
+                            <div class="dpc-overlay">
+                                <span class="dpc-name">{html_lib.escape(dish_vi)}</span>
+                                <span class="dpc-kcal">{html_lib.escape(meta['kcal_hint'])}</span>
+                            </div>
                         </div>
-                    </div>
-                    """)
-                    st.button(
-                        "Phân tích",
-                        key=f"sample_card_{idx}",
-                        width="stretch",
-                        on_click=_pick_sample,
-                        args=(dish_vi,),
-                    )
+                        """)
+                        st.button(
+                            "Phân tích",
+                            key=f"sample_card_{idx}",
+                            width="stretch",
+                            on_click=_pick_sample,
+                            args=(dish_vi,),
+                        )
+                if row_start + 5 < len(featured_dishes):
+                    render_html('<div style="height:0.55rem;"></div>')
 
 
 # ══════════════════════════════════════════════════════════════
-# VIEW 2: GỢI Ý THỰC ĐƠN
+# VIEW 2: PHÒNG THÍ NGHIỆM XỬ LÝ ẢNH (CV STUDIO)
+# ══════════════════════════════════════════════════════════════
+elif active_nav == NAV_STUDIO:
+    def _pick_cv_sample(dish_name: str) -> None:
+        st.session_state["img_source"] = "sample"
+        st.session_state["selected_sample_dish"] = dish_name
+        if dish_name in sample_map:
+            st.session_state["active_image_bytes"] = Path(sample_map[dish_name]["path"]).read_bytes()
+
+    def _on_cv_upload() -> None:
+        up_obj = st.session_state.get("cv_studio_uploader")
+        if up_obj is not None:
+            st.session_state["img_source"] = "upload"
+            st.session_state.pop("selected_sample_dish", None)
+            st.session_state["active_image_bytes"] = up_obj.getvalue()
+
+    cv_bytes: bytes | None = st.session_state.get("active_image_bytes")
+    if cv_bytes is None and sample_map:
+        first_dish = next(iter(sample_map.keys()))
+        st.session_state["img_source"] = "sample"
+        st.session_state["selected_sample_dish"] = first_dish
+        cv_bytes = Path(sample_map[first_dish]["path"]).read_bytes()
+        st.session_state["active_image_bytes"] = cv_bytes
+
+    # Thanh chọn nhanh món mẫu + Tải ảnh + Xuất JSON
+    bar_c1, bar_c2, bar_c3 = st.columns([3.9, 0.85, 0.85], gap="small", vertical_alignment="center")
+    with bar_c1:
+        if sample_map:
+            all_sample_dishes = list(sample_map.keys())
+            cur_sample = st.session_state.get("selected_sample_dish")
+            cur_src = st.session_state.get("img_source", "sample")
+            default_cv_pill = cur_sample if (cur_src == "sample" and isinstance(cur_sample, str) and cur_sample in all_sample_dishes) else None
+            picked_cv_dish = st.pills(
+                "Ảnh mẫu CV",
+                options=all_sample_dishes,
+                default=default_cv_pill,
+                key="cv_sample_pills",
+                label_visibility="collapsed",
+            )
+            if isinstance(picked_cv_dish, str) and picked_cv_dish != cur_sample:
+                _pick_cv_sample(picked_cv_dish)
+                st.rerun()
+    with bar_c2:
+        with st.popover("Tải ảnh", width="stretch"):
+            st.file_uploader(
+                "Chọn ảnh món ăn (JPG, PNG)",
+                type=["jpg", "jpeg", "png"],
+                key="cv_studio_uploader",
+                on_change=_on_cv_upload,
+            )
+
+    if cv_bytes is None:
+        st.info("Tải lên một ảnh món ăn để bắt đầu phân tích xử lý ảnh.")
+    else:
+        ctrl_col, stage_col = st.columns([1.0, 2.22], gap="medium")
+
+        with ctrl_col:
+            with st.container(border=True):
+                st.markdown("**Phân đoạn cổ điển & Hình thái học**")
+                seg_method_map = {
+                    "Otsu CIE-LAB Chroma": "otsu",
+                    "GrabCut (Graph-Cut GMM)": "grabcut",
+                    "Marker-Based Watershed": "watershed",
+                    "K-Means Clustering (LAB)": "kmeans",
+                }
+                seg_label = st.selectbox("Thuật toán phân đoạn", list(seg_method_map.keys()), index=0, key="cvs_method")
+                seg_method = seg_method_map[seg_label]
+
+                gc_iters = 3
+                ws_ratio = 0.32
+                km_k = 4
+                if seg_method == "grabcut":
+                    gc_iters = st.slider("Số vòng lặp GrabCut", 1, 6, 3, 1, key="cvs_gc_iter")
+                elif seg_method == "watershed":
+                    ws_ratio = st.slider("Ngưỡng Distance Transform", 0.12, 0.65, 0.32, 0.02, key="cvs_ws_dt")
+                elif seg_method == "kmeans":
+                    km_k = st.slider("Số cụm màu K (CIE-LAB)", 2, 7, 4, 1, key="cvs_km_k")
+
+                m_c1, m_c2 = st.columns(2)
+                with m_c1:
+                    morph_open = st.slider("Opening (px)", 0, 19, 5, 2, key="cvs_m_open")
+                with m_c2:
+                    morph_close = st.slider("Closing (px)", 0, 31, 13, 2, key="cvs_m_close")
+
+                f_c1, f_c2 = st.columns(2)
+                with f_c1:
+                    fill_holes = st.checkbox("Lấp lỗ thủng", value=True, key="cvs_fill")
+                with f_c2:
+                    keep_largest = st.checkbox("Giữ vùng chính", value=True, key="cvs_largest")
+
+                roi_box: list[float] | None = None
+                if seg_method == "grabcut":
+                    use_roi = st.checkbox("Khoanh khung ROI thủ công", value=False, key="cvs_use_roi")
+                    if use_roi:
+                        rx1, rx2 = st.slider("Khung ngang X (%)", 2, 98, (12, 88), 1, key="cvs_rx")
+                        ry1, ry2 = st.slider("Khung dọc Y (%)", 2, 98, (12, 88), 1, key="cvs_ry")
+                        roi_box = [rx1 / 100.0, ry1 / 100.0, rx2 / 100.0, ry2 / 100.0]
+
+            with st.expander("Tiền xử lý & Cải thiện ảnh", expanded=False):
+                p_wb = st.checkbox("Cân bằng trắng (Gray World)", value=True, key="cvs_wb")
+                p_cl = st.checkbox("Cân bằng cục bộ CLAHE (LAB L*)", value=True, key="cvs_clahe")
+                p_clip = st.slider("CLAHE Clip Limit", 0.5, 6.0, 2.0, 0.5, key="cvs_clip")
+                p_gamma = st.slider("Hiệu chỉnh Gamma", 0.50, 1.80, 1.00, 0.05, key="cvs_gamma")
+                denoise_map = {
+                    "Bilateral (Bảo toàn biên)": "bilateral",
+                    "Gaussian (Tuyến tính)": "gaussian",
+                    "Median (Trung vị)": "median",
+                    "Không khử nhiễu": "none",
+                }
+                dn_lbl = st.selectbox("Bộ lọc khử nhiễu", list(denoise_map.keys()), index=0, key="cvs_dn")
+                p_dn_k = st.slider("Nhân lọc Kernel (px)", 3, 13, 5, 2, key="cvs_dn_k")
+                p_sharp = st.slider("Unsharp Mask", 0.0, 1.5, 0.35, 0.05, key="cvs_sharp")
+
+            with st.expander("Biên Canny, Hiệu chuẩn & Homography", expanded=False):
+                cn_c1, cn_c2 = st.columns(2)
+                with cn_c1:
+                    canny_low = st.slider("Canny Low", 15, 150, 55, 5, key="cvs_clow")
+                with cn_c2:
+                    canny_high = st.slider("Canny High", 60, 240, 150, 5, key="cvs_chigh")
+
+                dish_choices = {"Tự động (YOLOv8-Cls)": "auto"}
+                for k_d, r_d in calorie_calc.db.items():
+                    dish_choices[r_d["name_vi"]] = k_d
+                dish_sel_lbl = st.selectbox("Món chuẩn mật độ", list(dish_choices.keys()), index=0, key="cvs_dish")
+                cv_dish_key = dish_choices[dish_sel_lbl]
+
+                cv_diam = st.slider("Đường kính bát/đĩa Ø (cm)", 10.0, 30.0, 20.0, 0.5, key="cvs_diam")
+                cv_ruler_cm = st.number_input("Chiều dài vật chuẩn thước đo (cm)", 1.0, 30.0, 8.56, 0.1, format="%.2f", key="cvs_rcm")
+                cv_depth_f = st.slider("Hệ số độ sâu", 0.5, 1.7, 1.0, 0.1, key="cvs_depth")
+
+                warp_points: list[list[float]] | None = None
+                use_warp = st.checkbox("Chỉnh phối cảnh Homography 4 điểm", value=False, key="cvs_warp")
+                if use_warp:
+                    w_c1, w_c2 = st.columns(2)
+                    with w_c1:
+                        tl_x = st.slider("Góc trên-trái X", 0.0, 0.45, 0.08, 0.01, key="w_tlx")
+                        tl_y = st.slider("Góc trên-trái Y", 0.0, 0.45, 0.10, 0.01, key="w_tly")
+                        bl_x = st.slider("Góc dưới-trái X", 0.0, 0.45, 0.04, 0.01, key="w_blx")
+                        bl_y = st.slider("Góc dưới-trái Y", 0.55, 1.0, 0.92, 0.01, key="w_bly")
+                    with w_c2:
+                        tr_x = st.slider("Góc trên-phải X", 0.55, 1.0, 0.92, 0.01, key="w_trx")
+                        tr_y = st.slider("Góc trên-phải Y", 0.0, 0.45, 0.10, 0.01, key="w_try")
+                        br_x = st.slider("Góc dưới-phải X", 0.55, 1.0, 0.96, 0.01, key="w_brx")
+                        br_y = st.slider("Góc dưới-phải Y", 0.55, 1.0, 0.92, 0.01, key="w_bry")
+                    warp_points = [[tl_x, tl_y], [tr_x, tr_y], [br_x, br_y], [bl_x, bl_y]]
+
+        cv_params: dict[str, Any] = {
+            "warp_points": warp_points,
+            "roi_box": roi_box,
+            "dish_key": cv_dish_key,
+            "dl_conf": conf_thresh,
+            "preprocessing": {
+                "white_balance": p_wb,
+                "clahe": p_cl,
+                "clahe_clip": p_clip,
+                "gamma": p_gamma,
+                "denoise_method": denoise_map[dn_lbl],
+                "denoise_strength": p_dn_k,
+                "sharpen_amount": p_sharp,
+            },
+            "segmentation": {
+                "method": seg_method,
+                "grabcut_iters": gc_iters,
+                "watershed_ratio": ws_ratio,
+                "kmeans_k": km_k,
+                "morph_open_k": morph_open,
+                "morph_close_k": morph_close,
+                "fill_holes": fill_holes,
+                "keep_largest": keep_largest,
+            },
+            "geometry": {
+                "canny_low": canny_low,
+                "canny_high": canny_high,
+                "dish_diameter_cm": cv_diam,
+                "ruler_known_cm": cv_ruler_cm,
+                "depth_factor": cv_depth_f,
+                "manual_cm_per_px": cm_per_px,
+            },
+        }
+
+        img_hash_cv = hashlib.md5(cv_bytes).hexdigest()
+        params_json_str = json.dumps(cv_params, sort_keys=True)
+        with st.spinner("Đang chạy pipeline xử lý ảnh 6 giai đoạn…"):
+            studio_out = run_cached_cv_studio(img_hash_cv, params_json_str, cv_bytes)
+
+        rep = studio_out["report"]
+        views_b64 = studio_out["views"]
+
+        with bar_c3:
+            st.download_button(
+                "Xuất JSON",
+                data=json.dumps(rep, ensure_ascii=False, indent=2).encode("utf-8"),
+                file_name=f"nutrivision_cv_report_{img_hash_cv[:8]}.json",
+                mime="application/json",
+                width="stretch",
+            )
+
+        s4 = rep["stage4_segmentation"]
+        s6 = rep["stage6_hybrid"]
+        cmp_m = s6["comparison"]
+        cal_m = rep["stage3_geometry"]["calibration"]
+        q_cv = s6["quant_cv"]
+
+        with stage_col:
+            cm_px_str = f"{cal_m['cm_per_px']:.4f} cm/px" if cal_m["cm_per_px"] > 0 else f"Ø {cv_diam:g} cm"
+            render_html(f"""
+            <div class="bento-kpi-grid" style="margin-top:0;margin-bottom:0.7rem;">
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Phân đoạn cổ điển</div>
+                    <div class="bk-value" style="font-size:1.25rem;">{html_lib.escape(s4['method'].upper())}</div>
+                    <div class="bk-sub">{s4['elapsed_ms']:.1f} ms &bull; phủ {s4['coverage_pct']:.1f}%</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">IoU vs YOLOv8</div>
+                    <div class="bk-value" style="font-size:1.25rem;">{cmp_m['iou']:.1f}%</div>
+                    <div class="bk-sub">Dice {cmp_m['dice']:.1f}%</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Hiệu chuẩn</div>
+                    <div class="bk-value" style="font-size:1.25rem;">{html_lib.escape(cm_px_str)}</div>
+                    <div class="bk-sub">{html_lib.escape(cal_m['source'])}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Định lượng Mask CV</div>
+                    <div class="bk-value" style="font-size:1.25rem;color:#B91C1C;">{q_cv['calories_kcal']:.0f} kcal</div>
+                    <div class="bk-sub">{q_cv['volume_cm3']:.0f} cm³ &bull; {q_cv['weight_g']:.0f} g</div>
+                </div>
+            </div>
+            """)
+
+            canvas_html = build_cv_studio_canvas_html(
+                views_b64,
+                rep["image_size"]["width"],
+                rep["image_size"]["height"],
+                ruler_cm=cv_ruler_cm,
+            )
+            st.iframe(canvas_html, height="content", alt="Canvas tương tác 16 lớp xử lý ảnh")
+
+        # ── BẢNG PHÂN TÍCH ĐỊNH LƯỢNG 6 GIAI ĐOẠN ──
+        stage_tabs = [
+            "Chất lượng & Tiền xử lý",
+            "Không gian màu & Histogram",
+            "Biên, Hình học & Homography",
+            "Hình dạng & Kết cấu",
+            "Đối chiếu Cổ điển vs YOLOv8",
+        ]
+        active_stage = st.segmented_control(
+            "Giai đoạn phân tích",
+            options=stage_tabs,
+            default=stage_tabs[0],
+            required=True,
+            width="stretch",
+            label_visibility="collapsed",
+            key="cv_stage_nav",
+        ) or stage_tabs[0]
+
+        if active_stage == stage_tabs[0]:
+            s1 = rep["stage1_preprocessing"]
+            qb = s1["quality_before"]
+            qa = s1["quality_after"]
+            chips = "".join(f'<span class="cv-chip">{html_lib.escape(st_name)}</span>' for st_name in s1["steps_applied"]) or '<span class="cv-chip">Ảnh gốc (chưa bật bộ lọc)</span>'
+            render_html(f'<div class="cv-chip-row">{chips}</div>')
+
+            q_rows = [
+                ("Độ sắc nét (Laplacian Var)", qb["sharpness_laplacian"], qa["sharpness_laplacian"], ""),
+                ("Độ sáng trung bình (0–255)", qb["mean_brightness"], qa["mean_brightness"], ""),
+                ("Độ tương phản RMS", qb["rms_contrast"], qa["rms_contrast"], ""),
+                ("Độ bão hòa màu (HSV-S)", qb["mean_saturation_pct"], qa["mean_saturation_pct"], "%"),
+                ("Nhiễu cao tần ước lượng (σ)", qb["noise_estimate"], qa["noise_estimate"], ""),
+            ]
+            tr_q = []
+            for lbl_q, b_v, a_v, unit_q in q_rows:
+                delta = round(float(a_v) - float(b_v), 2)
+                sign = "+" if delta > 0 else ""
+                tr_q.append(
+                    f"<tr><td style='font-weight:600;'>{lbl_q}</td>"
+                    f"<td>{b_v}{unit_q}</td><td style='font-weight:600;'>{a_v}{unit_q}</td>"
+                    f"<td style='color:#475569;'>{sign}{delta}{unit_q}</td></tr>"
+                )
+            render_html(f"""
+            <div class="nv-table-wrap">
+                <table class="nv-table">
+                    <thead><tr><th>Chỉ số chất lượng ảnh số</th><th>Trước xử lý</th><th>Sau xử lý</th><th>Biến thiên</th></tr></thead>
+                    <tbody>{"".join(tr_q)}</tbody>
+                </table>
+            </div>
+            """)
+
+        elif active_stage == stage_tabs[1]:
+            s2 = rep["stage2_color"]
+            c_h1, c_h2 = st.columns([1.15, 1.0], gap="medium")
+            with c_h1:
+                with st.container(border=True):
+                    top_hc1, top_hc2 = st.columns([1.3, 1.0], vertical_alignment="center")
+                    with top_hc1:
+                        st.markdown("**Lược đồ phân bố màu (64-bin vùng món ăn)**")
+                    with top_hc2:
+                        h_space = st.segmented_control(
+                            "Không gian màu",
+                            options=["RGB", "HSV", "CIE-LAB"],
+                            default="RGB",
+                            required=True,
+                            label_visibility="collapsed",
+                            key="cv_hist_space",
+                        ) or "RGB"
+
+                    bins_x = list(range(s2["histograms"]["bins"]))
+                    fig_h = go.Figure()
+                    if h_space == "RGB":
+                        traces = [("R", s2["histograms"]["rgb"]["r"], "#EF4444"), ("G", s2["histograms"]["rgb"]["g"], "#10B981"), ("B", s2["histograms"]["rgb"]["b"], "#3B82F6")]
+                    elif h_space == "HSV":
+                        traces = [("Hue", s2["histograms"]["hsv"]["h"], "#F59E0B"), ("Sat", s2["histograms"]["hsv"]["s"], "#8B5CF6"), ("Val", s2["histograms"]["hsv"]["v"], "#475569")]
+                    else:
+                        traces = [("L*", s2["histograms"]["lab"]["l"], "#0F172A"), ("a*", s2["histograms"]["lab"]["a"], "#EF4444"), ("b*", s2["histograms"]["lab"]["b"], "#F59E0B")]
+
+                    for name_t, vals_t, col_t in traces:
+                        fig_h.add_trace(go.Scatter(x=bins_x, y=vals_t, name=name_t, mode="lines", line=dict(color=col_t, width=2, shape="spline")))
+
+                    fig_h.update_layout(
+                        height=245,
+                        margin=dict(t=12, b=32, l=36, r=12),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        xaxis=dict(title="Bin (0–63)", gridcolor="#F1F5F9"),
+                        yaxis=dict(title="Tỉ lệ (%)", gridcolor="#F1F5F9"),
+                        legend=dict(orientation="h", y=1.12, x=1.0, xanchor="right", font=dict(size=11, family=FONT_STACK_INTER)),
+                        font=dict(family=FONT_STACK_INTER, color="#0F172A"),
+                    )
+                    st.plotly_chart(fig_h, width="stretch", config={"displayModeBar": False})
+
+            with c_h2:
+                with st.container(border=True):
+                    st.markdown("**Bảng màu chủ đạo (K-Means) & Thành phần sắc độ**")
+                    swatches = "".join(
+                        f'<div class="cv-swatch-card">'
+                        f'<div class="cv-swatch-box" style="background:{html_lib.escape(c["hex"])};"></div>'
+                        f'<div class="cv-swatch-hex">{html_lib.escape(c["hex"])}</div>'
+                        f'<div class="cv-swatch-pct">{c["pct"]}%</div></div>'
+                        for c in s2["dominant_colors"]
+                    )
+                    ch_bars = "".join(
+                        f'<div><div class="ms-row-top">'
+                        f'<span class="ms-name"><span class="ms-dot" style="background:{c["color"]};"></span>{html_lib.escape(c["label"])}</span>'
+                        f'<span class="ms-val">{c["pct"]}%</span></div>'
+                        f'<div class="ms-bar-bg"><div class="ms-bar-fg" style="width:{max(3.0, float(c["pct"])):.1f}%;background:{c["color"]};"></div></div></div>'
+                        for c in s2["chromatic_components"]
+                    )
+                    render_html(f'<div class="cv-swatch-row">{swatches}</div><div class="macro-stack" style="gap:0.55rem;">{ch_bars}</div>')
+
+        elif active_stage == stage_tabs[2]:
+            s3 = rep["stage3_geometry"]
+            hc = s3["hough_circle"]
+            rc = s3["ref_card"]
+            g_c1, g_c2 = st.columns(2, gap="medium")
+            with g_c1:
+                hough_txt = f"Ø {hc['diameter_px']} px (tâm {hc['cx']}, {hc['cy']})" if hc else "Không phát hiện đường tròn rõ"
+                card_txt = f"{rc['width_px']} × {rc['height_px']} px ({rc['cm_per_px']} cm/px)" if rc else "Không có thẻ chuẩn trong ảnh"
+                render_html(f"""
+                <div class="nv-table-wrap" style="margin-top:0;">
+                    <table class="nv-table">
+                        <thead><tr><th>Thông số hình học & biên</th><th>Giá trị đo được</th></tr></thead>
+                        <tbody>
+                            <tr><td style="font-weight:600;">Mật độ điểm biên Canny ({s3['canny_low']}/{s3['canny_high']})</td><td>{s3['edge_density_pct']}%</td></tr>
+                            <tr><td style="font-weight:600;">Dò miệng bát/đĩa Hough Circle</td><td>{html_lib.escape(hough_txt)}</td></tr>
+                            <tr><td style="font-weight:600;">Dò thẻ chuẩn ISO ID-1 (8.56 × 5.40 cm)</td><td>{html_lib.escape(card_txt)}</td></tr>
+                            <tr><td style="font-weight:600;">Nguồn hiệu chuẩn không gian</td><td>{html_lib.escape(cal_m['source'])}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                """)
+            with g_c2:
+                wp = rep["warp"]
+                if wp.get("applied") and "homography_matrix" in wp:
+                    h_mat = wp["homography_matrix"]
+                    rows_h = "".join(
+                        f"<tr><td style='font-weight:600;'>H[{i}]</td><td>{r[0]:.5f}</td><td>{r[1]:.5f}</td><td>{r[2]:.5f}</td></tr>"
+                        for i, r in enumerate(h_mat)
+                    )
+                    render_html(f"""
+                    <div class="nv-table-wrap" style="margin-top:0;">
+                        <table class="nv-table">
+                            <thead><tr><th>Ma trận Homography 3×3</th><th>Cột 1</th><th>Cột 2</th><th>Cột 3</th></tr></thead>
+                            <tbody>{rows_h}</tbody>
+                        </table>
+                    </div>
+                    """)
+                else:
+                    render_html("""
+                    <div class="callout-card info" style="margin-top:0;">
+                        <div class="callout-body">
+                            Ảnh đang ở hệ tọa độ phối cảnh gốc. Bật mục <strong>Chỉnh phối cảnh Homography 4 điểm</strong> ở cột trái nếu muốn chiếu phẳng ảnh chụp nghiêng về góc nhìn thẳng đứng (Bird's-Eye View).
+                        </div>
+                    </div>
+                    """)
+
+        elif active_stage == stage_tabs[3]:
+            sh_f = rep["stage5_features"]["shape"]
+            tx_f = rep["stage5_features"]["texture"]
+            gl = tx_f["glcm"]
+            f_col1, f_col2 = st.columns([1.05, 1.1], gap="medium")
+            with f_col1:
+                hu_cells = "".join(
+                    f'<div class="cv-hu-cell"><div class="cv-hu-lbl">h{i+1}</div><div class="cv-hu-val">{v:.2f}</div></div>'
+                    for i, v in enumerate(sh_f["hu_moments"])
+                )
+                render_html(f"""
+                <div class="nv-table-wrap" style="margin-top:0;">
+                    <table class="nv-table">
+                        <thead><tr><th>Đặc trưng hình dạng (Shape Descriptors)</th><th>Giá trị</th></tr></thead>
+                        <tbody>
+                            <tr><td style="font-weight:600;">Diện tích mặt nạ (cnt_area)</td><td>{sh_f['cnt_area']:,.1f} px²</td></tr>
+                            <tr><td style="font-weight:600;">Chu vi đường bao (Perimeter)</td><td>{sh_f['perimeter']:,.1f} px</td></tr>
+                            <tr><td style="font-weight:600;">Độ tròn (Circularity 4πA/P²)</td><td>{sh_f['circularity']:.4f}</td></tr>
+                            <tr><td style="font-weight:600;">Độ đặc Convex Hull (Solidity)</td><td>{sh_f['solidity']:.4f}</td></tr>
+                            <tr><td style="font-weight:600;">Độ lệch tâm Elip (Eccentricity)</td><td>{sh_f['eccentricity']:.4f}</td></tr>
+                            <tr><td style="font-weight:600;">Hệ số hình dạng thể tích (g_b)</td><td>{sh_f['g_b']:.4f}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="section-bar" style="margin-top:0.65rem;margin-bottom:0.2rem;"><span class="sb-heading" style="font-size:0.86rem;">7 bất biến Hu Moments (-sign(h)·log10|h|)</span></div>
+                <div class="cv-hu-grid">{hu_cells}</div>
+                """)
+            with f_col2:
+                render_html(f"""
+                <div class="nv-table-wrap" style="margin-top:0;">
+                    <table class="nv-table">
+                        <thead><tr><th>Đặc trưng kết cấu (GLCM & HOG)</th><th>Giá trị</th></tr></thead>
+                        <tbody>
+                            <tr><td style="font-weight:600;">GLCM Contrast / Dissimilarity</td><td>{gl['contrast']} / {gl['dissimilarity']}</td></tr>
+                            <tr><td style="font-weight:600;">GLCM Homogeneity / Energy</td><td>{gl['homogeneity']} / {gl['energy']}</td></tr>
+                            <tr><td style="font-weight:600;">GLCM Correlation</td><td>{gl['correlation']}</td></tr>
+                            <tr><td style="font-weight:600;">Cường độ HOG (Mean / Std)</td><td>{tx_f['hog_mean_magnitude']} / {tx_f['hog_std_magnitude']}</td></tr>
+                            <tr><td style="font-weight:600;">Đặc tính bề mặt</td><td>{html_lib.escape(tx_f['texture_profile'])}</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                """)
+                with st.container(border=True):
+                    fig_lbp = go.Figure(
+                        go.Bar(
+                            x=[f"Bin {i}" for i in range(len(tx_f["lbp_hist"]))],
+                            y=tx_f["lbp_hist"],
+                            marker=dict(color="#334155", cornerradius=3),
+                            hovertemplate="<b>%{x}</b>: %{y:.2f}%<extra></extra>",
+                        )
+                    )
+                    fig_lbp.update_layout(
+                        title=dict(text="<b>Phân bố kết cấu Uniform LBP (P=8, R=1)</b>", x=0.02, y=0.94, font=dict(size=12.5, family=FONT_STACK_INTER, color="#0F172A")),
+                        height=175,
+                        margin=dict(t=36, b=26, l=34, r=12),
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(0,0,0,0)",
+                        yaxis=dict(title="%", gridcolor="#F1F5F9"),
+                        font=dict(family=FONT_STACK_INTER, color="#0F172A", size=11),
+                    )
+                    st.plotly_chart(fig_lbp, width="stretch", config={"displayModeBar": False})
+
+        else:
+            q_dl = s6["quant_dl"]
+            b_c1, b_c2 = st.columns([0.95, 1.2], gap="medium")
+            with b_c1:
+                top3_rows = "".join(
+                    f"<tr><td style='font-weight:600;'>{html_lib.escape(t['class_name'])}</td><td>{t['confidence']:.1f}%</td></tr>"
+                    for t in s6["dl_top3"]
+                ) or "<tr><td colspan='2'>Không phát hiện thực thể</td></tr>"
+                render_html(f"""
+                <div class="metric-grid-4" style="margin-bottom:0.6rem;">
+                    <div class="metric-card-v2">
+                        <div class="mc2-label">IoU (Jaccard)</div>
+                        <div class="mc2-value">{cmp_m['iou']:.2f}%</div>
+                    </div>
+                    <div class="metric-card-v2">
+                        <div class="mc2-label">Dice (F1-Score)</div>
+                        <div class="mc2-value">{cmp_m['dice']:.2f}%</div>
+                    </div>
+                    <div class="metric-card-v2">
+                        <div class="mc2-label">Pixel Precision</div>
+                        <div class="mc2-value">{cmp_m['precision']:.2f}%</div>
+                    </div>
+                    <div class="metric-card-v2">
+                        <div class="mc2-label">Pixel Recall</div>
+                        <div class="mc2-value">{cmp_m['recall']:.2f}%</div>
+                    </div>
+                </div>
+                <div class="nv-table-wrap" style="margin-top:0;">
+                    <table class="nv-table">
+                        <thead><tr><th>Dự đoán YOLOv8-Cls</th><th>Độ tin cậy</th></tr></thead>
+                        <tbody>{top3_rows}</tbody>
+                    </table>
+                </div>
+                """)
+            with b_c2:
+                render_html(f"""
+                <div class="nv-table-wrap" style="margin-top:0;">
+                    <table class="nv-table">
+                        <thead>
+                            <tr>
+                                <th>Chỉ tiêu định lượng ({html_lib.escape(q_cv['dish_name_vi'])})</th>
+                                <th>Xử lý ảnh Cổ điển</th>
+                                <th>Deep Learning (YOLOv8)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td style="font-weight:600;">Thời gian thực thi</td><td>{s4['elapsed_ms']:.1f} ms</td><td>{s6['dl_elapsed_ms']:.1f} ms</td></tr>
+                            <tr><td style="font-weight:600;">Số điểm ảnh mặt nạ</td><td>{cmp_m['cv_pixels']:,} px</td><td>{cmp_m['dl_pixels']:,} px</td></tr>
+                            <tr><td style="font-weight:600;">Diện tích thực tế (S)</td><td>{q_cv['surface_area_cm2']:.1f} cm²</td><td>{q_dl['surface_area_cm2']:.1f} cm²</td></tr>
+                            <tr><td style="font-weight:600;">Thể tích 3D ước tính (V)</td><td>{q_cv['volume_cm3']:.1f} cm³</td><td>{q_dl['volume_cm3']:.1f} cm³</td></tr>
+                            <tr><td style="font-weight:600;">Khối lượng (W = V × ρ)</td><td>{q_cv['weight_g']:.1f} g</td><td>{q_dl['weight_g']:.1f} g</td></tr>
+                            <tr><td style="font-weight:600;">Năng lượng ước tính</td><td style="font-weight:700;color:#B91C1C;">{q_cv['calories_kcal']:.1f} kcal</td><td style="font-weight:700;color:#B91C1C;">{q_dl['calories_kcal']:.1f} kcal</td></tr>
+                            <tr><td style="font-weight:600;">Đạm / Đường bột / Chất béo</td><td>{q_cv['protein_g']}g / {q_cv['carbs_g']}g / {q_cv['fat_g']}g</td><td>{q_dl['protein_g']}g / {q_dl['carbs_g']}g / {q_dl['fat_g']}g</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                """)
+
+
+# ══════════════════════════════════════════════════════════════
+# VIEW 3: GỢI Ý THỰC ĐƠN
 # ══════════════════════════════════════════════════════════════
 elif active_nav == NAV_MENU:
     saved_bytes = st.session_state.get("active_image_bytes")
