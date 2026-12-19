@@ -260,9 +260,10 @@ header[data-testid="stHeader"] a {
     border-radius: 8px !important;
     color: var(--ink-500) !important;
     font-weight: 600 !important;
-    font-size: 0.86rem !important;
+    font-size: 0.85rem !important;
     min-height: 36px !important;
-    padding: 0.38rem 0.9rem !important;
+    padding: 0.36rem 0.72rem !important;
+    white-space: nowrap !important;
     transition: background 140ms ease, color 140ms ease !important;
 }
 .st-key-main_nav_bar button[data-variant="segmented_control"] p {
@@ -292,10 +293,13 @@ header[data-testid="stHeader"] a {
     font-weight: 600 !important;
 }
 
-/* View Mode & CV Studio Sub-Navigation Segmented Switchers */
+/* View Mode, CV Studio & Verification Sub-Navigation Segmented Switchers */
 .st-key-view_mode_seg [data-testid="stButtonGroup"],
 .st-key-cv_stage_nav [data-testid="stButtonGroup"],
-.st-key-cv_hist_space [data-testid="stButtonGroup"] {
+.st-key-cv_hist_space [data-testid="stButtonGroup"],
+.st-key-verify_case_nav [data-testid="stButtonGroup"],
+.st-key-cfg_clahe_mode [data-testid="stButtonGroup"],
+.st-key-cfg_rot [data-testid="stButtonGroup"] {
     background: transparent !important;
     padding: 0 !important;
     border: none !important;
@@ -303,7 +307,10 @@ header[data-testid="stHeader"] a {
 }
 .st-key-view_mode_seg [role="radiogroup"],
 .st-key-cv_stage_nav [role="radiogroup"],
-.st-key-cv_hist_space [role="radiogroup"] {
+.st-key-cv_hist_space [role="radiogroup"],
+.st-key-verify_case_nav [role="radiogroup"],
+.st-key-cfg_clahe_mode [role="radiogroup"],
+.st-key-cfg_rot [role="radiogroup"] {
     background: #F1F5F9 !important;
     padding: 3px !important;
     border-radius: 9px !important;
@@ -312,7 +319,10 @@ header[data-testid="stHeader"] a {
 }
 .st-key-view_mode_seg button[data-variant="segmented_control"],
 .st-key-cv_stage_nav button[data-variant="segmented_control"],
-.st-key-cv_hist_space button[data-variant="segmented_control"] {
+.st-key-cv_hist_space button[data-variant="segmented_control"],
+.st-key-verify_case_nav button[data-variant="segmented_control"],
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"],
+.st-key-cfg_rot button[data-variant="segmented_control"] {
     background: transparent !important;
     border: none !important;
     outline: none !important;
@@ -320,13 +330,17 @@ header[data-testid="stHeader"] a {
     border-radius: 6px !important;
     color: var(--ink-500) !important;
     font-weight: 600 !important;
-    font-size: 0.81rem !important;
+    font-size: 0.80rem !important;
     min-height: 30px !important;
-    padding: 0.25rem 0.68rem !important;
+    padding: 0.24rem 0.54rem !important;
+    white-space: nowrap !important;
 }
 .st-key-view_mode_seg button[data-variant="segmented_control"] p,
 .st-key-cv_stage_nav button[data-variant="segmented_control"] p,
-.st-key-cv_hist_space button[data-variant="segmented_control"] p {
+.st-key-cv_hist_space button[data-variant="segmented_control"] p,
+.st-key-verify_case_nav button[data-variant="segmented_control"] p,
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"] p,
+.st-key-cfg_rot button[data-variant="segmented_control"] p {
     color: var(--ink-500) !important;
     font-weight: 600 !important;
     font-size: 0.81rem !important;
@@ -336,7 +350,13 @@ header[data-testid="stHeader"] a {
 .st-key-cv_stage_nav button[data-variant="segmented_control"][aria-checked="true"],
 .st-key-cv_stage_nav button[data-variant="segmented_control"][data-selected="true"],
 .st-key-cv_hist_space button[data-variant="segmented_control"][aria-checked="true"],
-.st-key-cv_hist_space button[data-variant="segmented_control"][data-selected="true"] {
+.st-key-cv_hist_space button[data-variant="segmented_control"][data-selected="true"],
+.st-key-verify_case_nav button[data-variant="segmented_control"][aria-checked="true"],
+.st-key-verify_case_nav button[data-variant="segmented_control"][data-selected="true"],
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"][aria-checked="true"],
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"][data-selected="true"],
+.st-key-cfg_rot button[data-variant="segmented_control"][aria-checked="true"],
+.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"] {
     background: #FFFFFF !important;
     color: var(--ink-900) !important;
     border: none !important;
@@ -350,16 +370,24 @@ header[data-testid="stHeader"] a {
 .st-key-cv_stage_nav button[data-variant="segmented_control"][aria-checked="true"] p,
 .st-key-cv_stage_nav button[data-variant="segmented_control"][data-selected="true"] p,
 .st-key-cv_hist_space button[data-variant="segmented_control"][aria-checked="true"] p,
-.st-key-cv_hist_space button[data-variant="segmented_control"][data-selected="true"] p {
+.st-key-cv_hist_space button[data-variant="segmented_control"][data-selected="true"] p,
+.st-key-verify_case_nav button[data-variant="segmented_control"][aria-checked="true"] p,
+.st-key-verify_case_nav button[data-variant="segmented_control"][data-selected="true"] p,
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"][aria-checked="true"] p,
+.st-key-cfg_clahe_mode button[data-variant="segmented_control"][data-selected="true"] p,
+.st-key-cfg_rot button[data-variant="segmented_control"][aria-checked="true"] p,
+.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"] p {
     color: var(--ink-900) !important;
     font-weight: 600 !important;
 }
 
-/* Quick Sample Pills */
+/* Quick Sample Pills & Verification Defect Pills */
 .st-key-quick_sample_pills button[aria-checked="true"],
 .st-key-quick_sample_pills button[data-selected="true"],
 .st-key-cv_sample_pills button[aria-checked="true"],
-.st-key-cv_sample_pills button[data-selected="true"] {
+.st-key-cv_sample_pills button[data-selected="true"],
+.st-key-verify_defect_nav button[aria-checked="true"],
+.st-key-verify_defect_nav button[data-selected="true"] {
     background: var(--ink-900) !important;
     border-color: var(--ink-900) !important;
     color: #FFFFFF !important;
@@ -367,7 +395,9 @@ header[data-testid="stHeader"] a {
 .st-key-quick_sample_pills button[aria-checked="true"] p,
 .st-key-quick_sample_pills button[data-selected="true"] p,
 .st-key-cv_sample_pills button[aria-checked="true"] p,
-.st-key-cv_sample_pills button[data-selected="true"] p {
+.st-key-cv_sample_pills button[data-selected="true"] p,
+.st-key-verify_defect_nav button[aria-checked="true"] p,
+.st-key-verify_defect_nav button[data-selected="true"] p {
     color: #FFFFFF !important;
     font-weight: 600 !important;
 }

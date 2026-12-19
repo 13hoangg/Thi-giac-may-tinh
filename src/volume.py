@@ -29,10 +29,13 @@ Bám sát Đề cương môn Thị Giác Máy Tính & bài báo MDPI Applied Sci
 import cv2
 import numpy as np
 
+from capture_quality import analyze_mask_boundary_crop, fit_interior_ellipse
+
 ATM_CARD_WIDTH_CM = 8.56        # Chuẩn ISO/IEC 7810 ID-1: dài 85.60 mm
 ATM_CARD_HEIGHT_CM = 5.398      # Chuẩn ISO/IEC 7810 ID-1: rộng 53.98 mm
 ATM_ASPECT_RATIO = ATM_CARD_WIDTH_CM / ATM_CARD_HEIGHT_CM  # ~1.5858
 IDEAL_CIRCLE_GB = 4.0 / np.pi   # g_b chuẩn của hình tròn nội tiếp khung vuông (~1.2732)
+ELONGATED_DISH_KEYS = {"banh_mi", "goi_cuon"}
 
 
 def extract_mask_geometry(mask, box=None):
@@ -81,13 +84,31 @@ def extract_mask_geometry(mask, box=None):
         aspect_ratio = bbox_y / bbox_x
         g_b = aspect_ratio / safe_ratio
 
-    # Khớp hình Elip trên đường viền chính để ước lượng trục vật lý & góc nghiêng camera
+    # Khớp hình Elip trên đường viền chính (dùng Interior-Arc Fitting khi món bị mất góc chạm mép ảnh)
+    crop_info = analyze_mask_boundary_crop(mask_u8)
     major_axis_px = max(bbox_x, bbox_y)
     minor_axis_px = min(bbox_x, bbox_y)
     ellipse_Tuple = None
+    ellipse_angle_deg = 90.0 if bbox_x >= bbox_y else 0.0
     tilt_angle_deg = 0.0
+    visibility_ratio = 1.0
+    missing_pct = 0.0
+    used_interior_ellipse = False
 
-    if contours:
+    if crop_info["is_cropped"]:
+        inter_ell = fit_interior_ellipse(mask_u8, crop_info=crop_info)
+        if inter_ell.get("fitted"):
+            major_axis_px = float(inter_ell["major_axis_px"])
+            minor_axis_px = float(inter_ell["minor_axis_px"])
+            ellipse_Tuple = inter_ell["ellipse"]
+            if ellipse_Tuple is not None:
+                ellipse_angle_deg = float(ellipse_Tuple[2])
+            tilt_angle_deg = float(inter_ell["tilt_angle_deg"])
+            visibility_ratio = float(inter_ell["visibility_ratio"])
+            missing_pct = float(inter_ell["missing_pct"])
+            used_interior_ellipse = True
+
+    if not used_interior_ellipse and contours:
         main_cnt = max(contours, key=cv2.contourArea)
         if len(main_cnt) >= 5:
             try:
@@ -99,6 +120,7 @@ def extract_mask_geometry(mask, box=None):
                     major_axis_px = maj
                     minor_axis_px = min_a
                     ellipse_Tuple = ((float(ecx), float(ecy)), (float(ma1), float(ma2)), float(angle))
+                    ellipse_angle_deg = float(angle)
                     cos_theta = float(np.clip(minor_axis_px / max(1.0, major_axis_px), 0.15, 1.0))
                     tilt_angle_deg = float(np.degrees(np.arccos(cos_theta)))
             except cv2.error:
@@ -119,31 +141,78 @@ def extract_mask_geometry(mask, box=None):
         "minor_axis_px": round(minor_axis_px, 1),
         "tilt_angle_deg": round(tilt_angle_deg, 1),
         "ellipse": ellipse_Tuple,
+        "ellipse_angle_deg": round(ellipse_angle_deg, 1),
+        "is_cropped": bool(crop_info["is_cropped"]),
+        "touched_edges": crop_info["touched_edges"],
+        "touched_edges_vi": crop_info["touched_edges_vi"],
+        "border_contact_ratio": crop_info["border_contact_ratio"],
+        "visibility_ratio": round(visibility_ratio, 3),
+        "missing_pct": round(missing_pct, 1),
+        "used_interior_ellipse": used_interior_ellipse,
     }
 
 
-def detect_reference_card(img_bgr, exclude_mask=None):
+def evaluate_steep_tilt(geom, is_elongated=False, container_mask=None):
     """
-    Tự động phát hiện Thẻ chuẩn ISO/IEC 7810 ID-1 (thẻ ATM / CCCD / thẻ sinh viên: 8.56 × 5.398 cm)
-    đặt cạnh bát/đĩa trên mặt bàn bằng thuật toán Xử lý ảnh cổ điển:
-      1) Chuyển ảnh đa cấp xám + Lọc làm trơn bảo toàn biên (Gaussian / Bilateral)
-      2) Dò biên Canny tự động theo trung vị cường độ sáng (Auto-Median Canny Edge Detector)
-      3) Đóng hình thái học nối liền cạnh thẻ -> Tìm contour ngoài
-      4) Xấp xỉ đa giác `cv2.approxPolyDP` tìm tứ giác lồi (4 đỉnh) nằm ngoài vùng thức ăn,
-         kiểm tra độ vuông góc các góc và tỷ số cạnh chuẩn ~1.586 (sai số cho phép ±14% do góc nghiêng).
-
-    Trả về dict {"found": bool, "cm_per_px": float, "card_width_px": float, "box": ..., "quad": ...}.
+    Đánh giá góc chụp quá nghiêng / quá thấp (phối cảnh nén ngang mạnh):
+      - Yêu cầu trục lớn elip nằm gần phương ngang (55° <= angle <= 125°, w/h > 1) để tránh báo nhầm
+        vật thể đứng dọc hoặc chén bị cắt mép.
+      - Kết hợp thêm vành tô/đĩa COCO (`container_mask`) khi có, vì thành tô 3D nhìn nghiêng có thể làm
+        mặt nạ tổng trông cao hơn thực tế mặt thoáng nước dùng.
+      - Với món thuôn dài (Bánh mì, Gỏi cuốn), chỉ cảnh báo khi bị nén ngang cực độ (θ >= 71°, w/h >= 2.85).
     """
-    if img_bgr is None or img_bgr.size == 0:
-        return {"found": False, "cm_per_px": 0.0}
+    mask_tilt = float(geom.get("tilt_angle_deg", 0.0))
+    ell_ang = float(geom.get("ellipse_angle_deg", 90.0))
+    bx = float(geom.get("bbox_x", 1.0))
+    by = float(geom.get("bbox_y", 1.0))
+    wh = bx / max(1.0, by)
+    is_cropped = bool(geom.get("is_cropped", False))
+    is_horiz = (55.0 <= ell_ang <= 125.0) and (wh >= 1.15)
 
-    h, w = img_bgr.shape[:2]
+    cont_tilt = 0.0
+    cont_horiz = False
+    cont_wh = 1.0
+    if container_mask is not None:
+        cm = (np.asarray(container_mask) > 0).astype(np.uint8)
+        if cm.sum() > 20:
+            cnts, _ = cv2.findContours(cm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            if cnts:
+                mc = max(cnts, key=cv2.contourArea)
+                if len(mc) >= 5:
+                    try:
+                        _, (ca1, ca2), c_ang = cv2.fitEllipse(mc)
+                        c_maj, c_min = float(max(ca1, ca2)), float(min(ca1, ca2))
+                        cx, cy, cw, ch = cv2.boundingRect(mc)
+                        cont_wh = float(cw) / max(1.0, float(ch))
+                        if c_maj > 8.0 and c_min > 4.0:
+                            cont_tilt = float(np.degrees(np.arccos(np.clip(c_min / c_maj, 0.15, 1.0))))
+                            cont_horiz = (55.0 <= float(c_ang) <= 125.0) and (cont_wh >= 1.15)
+                    except cv2.error:
+                        pass
+
+    eff_tilt = max(mask_tilt, cont_tilt) if (cont_horiz and cont_tilt > mask_tilt) else mask_tilt
+
+    if not is_elongated:
+        is_steep = bool(
+            (not is_cropped and eff_tilt >= 57.5 and is_horiz and wh >= 1.52)
+            or (not is_cropped and eff_tilt >= 62.0 and wh >= 1.20)
+            or (not is_cropped and cont_horiz and cont_tilt >= 60.0 and cont_wh >= 1.55)
+            or (is_cropped and eff_tilt >= 62.0 and is_horiz and wh >= 1.75)
+        )
+    else:
+        is_steep = bool(
+            (eff_tilt >= 71.0 and is_horiz and wh >= 2.85)
+            or (cont_horiz and cont_tilt >= 70.0 and cont_wh >= 2.40)
+        )
+
+    return is_steep, round(float(eff_tilt), 1)
+
+
+def _scan_reference_card_on_gray(gray, h, w, food_mask):
     img_area = float(h * w)
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-
     med_val = float(np.median(blurred))
-    lower = int(max(25, 0.66 * med_val))
+    lower = int(max(20, 0.66 * med_val))
     upper = int(min(220, 1.33 * med_val))
     edges = cv2.Canny(blurred, lower, upper)
 
@@ -152,15 +221,12 @@ def detect_reference_card(img_bgr, exclude_mask=None):
 
     contours, _ = cv2.findContours(edges_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
-        return {"found": False, "cm_per_px": 0.0}
+        return None, -1.0
 
-    food_mask = (np.asarray(exclude_mask) > 0) if exclude_mask is not None else None
     best_candidate = None
     best_score = -1.0
-
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        # Thẻ ATM trong ảnh chụp bữa ăn thường chiếm từ 0.8% đến 22% diện tích khung hình
         area_ratio = area / img_area
         if area_ratio < 0.008 or area_ratio > 0.22:
             continue
@@ -171,7 +237,6 @@ def detect_reference_card(img_bgr, exclude_mask=None):
             continue
 
         pts = approx.reshape(4, 2).astype(np.float32)
-        # Kiểm tra không chồng lấn mạnh lên vùng món ăn
         if food_mask is not None:
             poly_m = np.zeros((h, w), dtype=np.uint8)
             cv2.fillConvexPoly(poly_m, pts.astype(np.int32), 1)
@@ -179,9 +244,6 @@ def detect_reference_card(img_bgr, exclude_mask=None):
             if overlap > 0.20:
                 continue
 
-        # Tính độ dài 4 cạnh của tứ giác
-        edges_len = [float(np.linalg.norm(pts[(i + 1) % 4] - pts[i])) for i in range(4)]
-        long_side = 0.5 * (max(edges_len[0], edges_len[2]) + max(edges_len[1], edges_len[3]))
         rect = cv2.minAreaRect(cnt)
         rw, rh = rect[1]
         if min(rw, rh) < 18:
@@ -191,8 +253,8 @@ def detect_reference_card(img_bgr, exclude_mask=None):
         aspect = long_r / max(1.0, short_r)
         rect_fill = area / max(1.0, rw * rh)
 
-        # Kiểm tra tỷ lệ cạnh chuẩn ISO ID-1 (1.5858 ± 0.22) và độ vuông vắn >= 0.84
-        if not (1.36 <= aspect <= 1.82) or rect_fill < 0.84:
+        # Nới nhẹ dung sai hình thang phối cảnh (1.30..1.88, fill >= 0.78) cho góc chụp nghiêng
+        if not (1.30 <= aspect <= 1.88) or rect_fill < 0.78:
             continue
 
         aspect_err = abs(aspect - ATM_ASPECT_RATIO) / ATM_ASPECT_RATIO
@@ -211,8 +273,30 @@ def detect_reference_card(img_bgr, exclude_mask=None):
                 "box": (int(x), int(y), int(x + bw), int(y + bh)),
                 "quad": pts.astype(int).tolist(),
             }
+    return best_candidate, best_score
 
-    return best_candidate if best_candidate is not None else {"found": False, "cm_per_px": 0.0}
+
+def detect_reference_card(img_bgr, exclude_mask=None):
+    """
+    Tự động phát hiện Thẻ chuẩn ISO/IEC 7810 ID-1 (thẻ ATM / CCCD / thẻ sinh viên: 8.56 × 5.398 cm)
+    đặt cạnh bát/đĩa bằng Auto-Median Canny + Đóng hình thái 5×5 + approxPolyDP (có lượt dự phòng
+    CLAHE trên kênh L* cho ảnh thiếu sáng / ngược sáng).
+    """
+    if img_bgr is None or img_bgr.size == 0:
+        return {"found": False, "cm_per_px": 0.0}
+
+    h, w = img_bgr.shape[:2]
+    food_mask = (np.asarray(exclude_mask) > 0) if exclude_mask is not None else None
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    cand, _ = _scan_reference_card_on_gray(gray, h, w, food_mask)
+    if cand is not None:
+        return cand
+
+    # Lượt dự phòng trên kênh L* đã tăng tương phản cục bộ CLAHE (hỗ trợ ảnh tối / ngược sáng)
+    l_chan = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)[:, :, 0]
+    l_eq = cv2.createCLAHE(clipLimit=2.6, tileGridSize=(8, 8)).apply(l_chan)
+    cand_eq, _ = _scan_reference_card_on_gray(l_eq, h, w, food_mask)
+    return cand_eq if cand_eq is not None else {"found": False, "cm_per_px": 0.0}
 
 
 def estimate_monocular_depth_map(img_bgr, masks=None):
@@ -257,7 +341,20 @@ def estimate_monocular_depth_map(img_bgr, masks=None):
             m_u8 = (np.asarray(m) > 0).astype(np.uint8)
             if m_u8.sum() == 0:
                 continue
-            dist = cv2.distanceTransform(m_u8, cv2.DIST_L2, 5)
+            crop_info = analyze_mask_boundary_crop(m_u8)
+            if crop_info["is_cropped"]:
+                # Đệm lặp biên dọc các cạnh bị cắt để distanceTransform không sụp giả về 0 tại mép cắt ảnh
+                pad = max(24, min(h, w) // 5)
+                touched = set(crop_info["touched_edges"])
+                pt = pad if "top" in touched else 0
+                pb = pad if "bottom" in touched else 0
+                pl = pad if "left" in touched else 0
+                pr = pad if "right" in touched else 0
+                m_pad = cv2.copyMakeBorder(m_u8, pt, pb, pl, pr, cv2.BORDER_REPLICATE)
+                dist_pad = cv2.distanceTransform(m_pad, cv2.DIST_L2, 5)
+                dist = dist_pad[pt:pt + h, pl:pl + w]
+            else:
+                dist = cv2.distanceTransform(m_u8, cv2.DIST_L2, 5)
             d_max = float(dist.max())
             if d_max <= 1e-4:
                 continue
@@ -291,13 +388,15 @@ class VolumeEstimator:
         self.max_ratio = max_ratio
 
     def estimate(self, mask, info, cm_per_px=0.0, size_factor=1.0, units=1.0,
-                 dish_diameter_cm=0.0, depth_factor=1.0, box=None, depth_map=None):
+                 dish_diameter_cm=0.0, depth_factor=1.0, box=None, depth_map=None,
+                 compensate_crop=False, container_mask=None):
         """
         Tính toán diện tích bề mặt thực tế (surface_area_cm2), tích phân thể tích 3D (volume_cm3)
         và khối lượng (weight_g / mass_g) dựa trên:
           - Diện tích mặt nạ `cnt_area`, hệ số hình dạng `g_b`, góc nghiêng elip `tilt_angle_deg`
           - Kích thước pixel vật lý `L_ppx`, `L_ppy` (từ Thẻ chuẩn ATM, Đường kính bát/đĩa hoặc Khẩu phần chuẩn)
           - Bản đồ độ nổi `depth_map` (Voxel Column Integration) cho TẤT CẢ 10 món ăn (cả `area` lẫn `count`).
+          - Khi `compensate_crop=True` và món bị mất góc, bù diện tích phần ngoài khung theo `visibility_ratio`.
         """
         geom = extract_mask_geometry(mask, box=box)
         bbox_x = geom["bbox_x"]
@@ -307,11 +406,16 @@ class VolumeEstimator:
         area_ratio = geom["area_ratio"]
         g_b = geom["g_b"]
         tilt_deg = geom["tilt_angle_deg"]
+        is_cropped = bool(geom.get("is_cropped", False))
+        visibility_ratio = float(geom.get("visibility_ratio", 1.0))
+        missing_pct = float(geom.get("missing_pct", 0.0))
 
         unit_mass = float(info["unit_mass_g"])
         density = float(info["density_g_cm3"]) or 1.0
         base_height = float(info["height_cm"]) * max(0.2, float(depth_factor))
         mode = info["mode"]
+        dish_key = str(info.get("key", "")).lower().strip()
+        is_elongated = dish_key in ELONGATED_DISH_KEYS
         units = max(0.0, float(units))
 
         # Hệ số điều chỉnh hình học từ g_b (so với hình tròn chuẩn IDEAL_CIRCLE_GB = 4/π)
@@ -333,19 +437,52 @@ class VolumeEstimator:
         L_ppx = float(cm_per_px or 0.0)
         L_ppy = float(cm_per_px or 0.0)
         calib_note = "Thẻ chuẩn / cm/px"
+        is_steep_tilt, tilt_deg = evaluate_steep_tilt(
+            geom, is_elongated=is_elongated, container_mask=container_mask
+        )
+        tilt_clamped = False
 
         if L_ppx > 0:
             # Bù biến dạng chiếu phối cảnh theo góc nghiêng camera θ (trục ngắn bị co cos(θ))
-            cos_t = float(np.clip(np.cos(np.radians(tilt_deg)), 0.55, 1.0))
-            if bbox_x >= bbox_y:
-                L_ppy = L_ppx / cos_t
-            else:
-                L_ppx = L_ppy / cos_t
+            if not is_elongated:
+                raw_cos = float(np.cos(np.radians(tilt_deg)))
+                cos_t = float(np.clip(raw_cos, 0.55, 1.0))
+                tilt_clamped = raw_cos < 0.55
+                if bbox_x >= bbox_y:
+                    L_ppy = L_ppx / cos_t
+                else:
+                    L_ppx = L_ppy / cos_t
         elif dish_diameter_cm and dish_diameter_cm > 0 and cnt_area > 0:
-            # Quy đổi từ đường kính/chiều dài chuẩn theo từng trục hộp giới hạn (tự động bù góc nghiêng):
-            L_ppx = float(dish_diameter_cm) / bbox_x
-            L_ppy = float(dish_diameter_cm) / bbox_y
-            calib_note = f"Ø {dish_diameter_cm:g}cm"
+            if is_elongated:
+                # Món thuôn dài (Bánh mì, Gỏi cuốn): dùng tỷ lệ đẳng hướng theo trục dài nhất để không kéo thành hình vuông
+                equiv_l = float(dish_diameter_cm) / max(1.0, max(bbox_x, bbox_y))
+                L_ppx = L_ppy = equiv_l
+                calib_note = f"L {dish_diameter_cm:g}cm"
+            elif is_cropped and geom.get("used_interior_ellipse"):
+                # Món tròn bị cắt mất góc: dùng trục elip khôi phục từ cung bên trong thay vì bbox bị cắt ngắn
+                maj_px = max(1.0, float(geom["major_axis_px"]))
+                min_px = max(1.0, float(geom["minor_axis_px"]))
+                L_ppx = float(dish_diameter_cm) / maj_px
+                raw_lppy = float(dish_diameter_cm) / min_px
+                max_lppy = L_ppx / 0.55
+                tilt_clamped = raw_lppy > max_lppy
+                L_ppy = min(raw_lppy, max_lppy)
+                calib_note = f"Ø {dish_diameter_cm:g}cm (elip bù góc)"
+            else:
+                # Quy đổi từ đường kính chuẩn theo từng trục hộp giới hạn (tự động bù góc nghiêng, kẹp an toàn θ > 56.6°)
+                if bbox_x >= bbox_y:
+                    L_ppx = float(dish_diameter_cm) / bbox_x
+                    raw_lppy = float(dish_diameter_cm) / bbox_y
+                    max_lppy = L_ppx / 0.55
+                    tilt_clamped = raw_lppy > max_lppy
+                    L_ppy = min(raw_lppy, max_lppy)
+                else:
+                    L_ppy = float(dish_diameter_cm) / bbox_y
+                    raw_lppx = float(dish_diameter_cm) / bbox_x
+                    max_lppx = L_ppy / 0.55
+                    tilt_clamped = raw_lppx > max_lppx
+                    L_ppx = min(raw_lppx, max_lppx)
+                calib_note = f"Ø {dish_diameter_cm:g}cm" + (" (kẹp góc nghiêng)" if tilt_clamped else "")
         elif cnt_area > 0:
             std_vol = (unit_mass * size_factor) / density
             std_area_cm2 = std_vol / max(0.3, effective_height_cm)
@@ -355,6 +492,10 @@ class VolumeEstimator:
 
         # Diện tích bề mặt thực tế (cm²): surface_area_cm2 = cnt_area * L_ppx * L_ppy
         surface_area_cm2 = float(cnt_area * L_ppx * L_ppy)
+        crop_compensated = False
+        if compensate_crop and is_cropped and visibility_ratio < 0.96:
+            surface_area_cm2 = surface_area_cm2 / max(0.50, visibility_ratio)
+            crop_compensated = True
 
         clamped = False
         has_physical_scale = (cm_per_px and cm_per_px > 0) or (dish_diameter_cm and dish_diameter_cm > 0)
@@ -370,6 +511,8 @@ class VolumeEstimator:
             clamped = not (lo <= raw_weight <= hi)
             volume_cm3 = weight_g / density
             method = f"Tích phân Mask+Depth × L_ppx·L_ppy ({calib_note})"
+            if crop_compensated:
+                method += f" (bù mất góc ~{missing_pct:.0f}%)"
             if clamped:
                 method += " – giới hạn an toàn"
         elif mode == "count" and surface_area_cm2 > 0:
@@ -410,6 +553,8 @@ class VolumeEstimator:
             "area_ratio": area_ratio,
             "g_b": g_b,
             "tilt_angle_deg": tilt_deg,
+            "is_steep_tilt": is_steep_tilt,
+            "tilt_clamped": tilt_clamped,
             "major_axis_px": geom["major_axis_px"],
             "minor_axis_px": geom["minor_axis_px"],
             "ellipse": geom["ellipse"],
@@ -425,6 +570,12 @@ class VolumeEstimator:
             "mass_g": round(float(weight_g), 1),
             "method": method,
             "clamped": clamped,
+            "is_cropped": is_cropped,
+            "touched_edges_vi": geom.get("touched_edges_vi", []),
+            "border_contact_ratio": float(geom.get("border_contact_ratio", 0.0)),
+            "visibility_ratio": round(visibility_ratio, 3),
+            "missing_pct": round(missing_pct, 1),
+            "crop_compensated": crop_compensated,
         }
 
 

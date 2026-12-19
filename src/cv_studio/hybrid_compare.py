@@ -8,7 +8,10 @@ from typing import Any
 import cv2
 import numpy as np
 
+from volume import VolumeEstimator, estimate_monocular_depth_map
+
 IDEAL_CIRCLE_GB = 4.0 / np.pi
+_SHARED_VOLUME_EST = VolumeEstimator()
 
 
 def estimate_volume_and_nutrition(
@@ -17,53 +20,43 @@ def estimate_volume_and_nutrition(
     cm_per_px: float = 0.0,
     dish_diameter_cm: float = 19.0,
     depth_factor: float = 1.0,
+    img_bgr: np.ndarray | None = None,
 ) -> dict[str, Any]:
-    m_u8 = (mask > 0).astype(np.uint8)
-    cnts, _ = cv2.findContours(m_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    cnt_area = float(sum(cv2.contourArea(c) for c in cnts)) if cnts else 0.0
+    """Dùng chung VolumeEstimator + bản đồ độ nổi Z(x,y) để đồng bộ hoàn toàn với Tab 1."""
+    m_u8 = (np.asarray(mask) > 0).astype(np.uint8)
+    depth_map = None
+    if img_bgr is not None and m_u8.sum() > 0:
+        depth_map, _ = estimate_monocular_depth_map(img_bgr, masks=[m_u8])
 
-    ys, xs = np.where(m_u8 > 0)
-    if len(xs) > 0:
-        bbox_x = float(max(1, int(xs.max()) - int(xs.min()) + 1))
-        bbox_y = float(max(1, int(ys.max()) - int(ys.min()) + 1))
+    if m_u8.sum() > 0:
+        vol = _SHARED_VOLUME_EST.estimate(
+            m_u8,
+            dish_info,
+            cm_per_px=cm_per_px,
+            size_factor=1.0,
+            units=1.0,
+            dish_diameter_cm=dish_diameter_cm,
+            depth_factor=depth_factor,
+            depth_map=depth_map,
+        )
+        weight_g = float(vol["weight_g"])
+        volume_cm3 = float(vol["volume_cm3"])
+        cnt_area = float(vol["cnt_area"])
+        bbox_area = float(vol["bbox_area"])
+        area_ratio = float(vol["area_ratio"])
+        g_b = float(vol["g_b"])
+        shape_mod = float(vol["shape_mod"])
+        L_ppx = float(vol["L_ppx"])
+        L_ppy = float(vol["L_ppy"])
+        h_eff = float(vol["effective_height_cm"])
+        surface_area_cm2 = float(vol["surface_area_cm2"])
+        clamped = bool(vol["clamped"])
+        calib_mode = str(vol["method"])
     else:
-        bbox_x = bbox_y = 1.0
-    bbox_area = bbox_x * bbox_y
-    area_ratio = cnt_area / max(1.0, bbox_area)
-    aspect = max(bbox_x, bbox_y) / max(1.0, min(bbox_x, bbox_y))
-    g_b = aspect / max(1e-4, area_ratio)
-
-    unit_mass = float(dish_info["unit_mass_g"])
-    density = float(dish_info["density_g_cm3"]) or 1.0
-    base_h = float(dish_info["height_cm"]) * max(0.3, float(depth_factor))
-    shape_mod = float(np.clip(np.sqrt(IDEAL_CIRCLE_GB / max(0.25, g_b)), 0.78, 1.22))
-    h_eff = base_h * shape_mod
-
-    if cm_per_px and cm_per_px > 0:
-        L_ppx = L_ppy = float(cm_per_px)
-        calib_mode = "Hiệu chuẩn cm/px"
-    elif dish_diameter_cm and dish_diameter_cm > 0 and cnt_area > 0:
-        L_ppx = float(dish_diameter_cm) / bbox_x
-        L_ppy = float(dish_diameter_cm) / bbox_y
-        calib_mode = f"Ø đĩa {dish_diameter_cm:g} cm"
-    else:
-        std_area = (unit_mass / density) / max(0.3, h_eff)
-        eq_l = float(np.sqrt(std_area / max(1.0, cnt_area))) if cnt_area > 0 else 0.0
-        L_ppx = L_ppy = eq_l
-        calib_mode = "Khẩu phần chuẩn"
-
-    surface_area_cm2 = cnt_area * L_ppx * L_ppy
-    raw_volume = surface_area_cm2 * h_eff
-    raw_weight = raw_volume * density
-
-    lo, hi = unit_mass * 0.25, unit_mass * 2.8
-    if cnt_area > 0:
-        weight_g = float(np.clip(raw_weight, lo, hi))
-        clamped = not (lo <= raw_weight <= hi)
-    else:
-        weight_g = 0.0
+        weight_g = volume_cm3 = cnt_area = bbox_area = area_ratio = g_b = shape_mod = 0.0
+        L_ppx = L_ppy = h_eff = surface_area_cm2 = 0.0
         clamped = False
-    volume_cm3 = weight_g / density
+        calib_mode = "Không có mặt nạ"
 
     factor = weight_g / 100.0
     return {
@@ -145,7 +138,7 @@ def build_dl_benchmark_from_segmenter(
         context_weight=0.35,
         group_dishes=True,
         scene_mode="auto",
-        apply_clahe=True,
+        apply_clahe="auto",
     )
     elapsed_ms = float(segmenter.last_timing_ms.get("total_ms", 0.0))
 

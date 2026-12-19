@@ -93,7 +93,8 @@ def merge_plate_fragments(detections, calorie_calc, img_shape, gap_ratio=PLATE_G
 # ──────────────────────────────────────────────────────────────
 def compute_nutrition(detections, calorie_calc, volume_estimator,
                       cm_per_px=0.0, size_factor=1.0, overrides=None,
-                      dish_diameter_cm=0.0, depth_factor=1.0, depth_map=None):
+                      dish_diameter_cm=0.0, depth_factor=1.0, depth_map=None,
+                      img_bgr=None, compensate_crop=False):
     """
     overrides: danh sách (cùng độ dài detections) các dict {"name_vi": ..., "units": ...}
                do người dùng sửa trên giao diện; None = giữ nguyên kết quả model.
@@ -122,21 +123,35 @@ def compute_nutrition(detections, calorie_calc, volume_estimator,
         units = float(ov.get("units", 1.0))
 
         info = calorie_calc.get_info(class_name)
+        corrected = name_vi != detected_vi
+        eff_mask = det["mask"]
+        if corrected and det.get("raw_mask") is not None:
+            eff_mask = postprocess_mask_by_class(
+                det["raw_mask"],
+                class_name=class_name,
+                img_bgr=img_bgr,
+                container_mask=det.get("container_mask"),
+                utensil_mask=det.get("utensil_mask"),
+            )
+
         vol = volume_estimator.estimate(
-            det["mask"], info,
+            eff_mask, info,
             cm_per_px=cm_per_px,
             size_factor=size_factor,
             units=units,
             dish_diameter_cm=dish_diameter_cm,
             depth_factor=depth_factor,
-            box=det.get("box"),
+            box=det.get("box") if not corrected else None,
             depth_map=depth_map,
+            compensate_crop=compensate_crop,
+            container_mask=det.get("container_mask"),
         )
         nutri = calorie_calc.calculate_item_nutrition(class_name, vol["weight_g"], vol["volume_cm3"])
 
         alt = det.get("alt_name")
         alt_conf = det.get("alt_confidence", 0.0)
-        ambiguous = bool(alt) and det["confidence"] < AMBIGUOUS_BELOW and alt_conf >= 0.20
+        blur_warn = bool(det.get("blur_warning", False))
+        ambiguous = bool(alt) and ((det["confidence"] < AMBIGUOUS_BELOW and alt_conf >= 0.20) or blur_warn)
         alt_vi = calorie_calc.get_info(alt)["name_vi"] if alt else ""
 
         nutri.update({
@@ -156,7 +171,13 @@ def compute_nutrition(detections, calorie_calc, volume_estimator,
             "circularity": vol.get("circularity", 0.0),
             "area_ratio": vol["area_ratio"],
             "g_b": vol["g_b"],
-            "tilt_angle_deg": vol.get("tilt_angle_deg", 0.0),
+            "tilt_angle_deg": vol.get("tilt_angle_deg", det.get("tilt_angle_deg", 0.0)),
+            "is_steep_tilt": (
+                bool(vol.get("is_steep_tilt", False))
+                if corrected
+                else bool(det.get("is_steep_tilt", vol.get("is_steep_tilt", False)))
+            ),
+            "tilt_clamped": bool(vol.get("tilt_clamped", False)),
             "mean_relief": vol.get("mean_relief", 0.72),
             "shape_mod": vol["shape_mod"],
             "L_ppx": vol["L_ppx"],
@@ -169,7 +190,18 @@ def compute_nutrition(detections, calorie_calc, volume_estimator,
             "postprocess_iou": det.get("postprocess_iou", 1.0),
             "postprocess_dice": det.get("postprocess_dice", 1.0),
             "postprocess_label": det.get("postprocess_label", ""),
-            "corrected": name_vi != detected_vi,
+            "is_cropped": bool(vol.get("is_cropped", det.get("is_cropped", False))),
+            "touched_edges_vi": vol.get("touched_edges_vi", det.get("touched_edges_vi", [])),
+            "border_contact_ratio": float(vol.get("border_contact_ratio", det.get("border_contact_ratio", 0.0))),
+            "visibility_ratio": float(vol.get("visibility_ratio", det.get("visibility_ratio", 1.0))),
+            "missing_pct": float(vol.get("missing_pct", det.get("missing_pct", 0.0))),
+            "crop_compensated": bool(vol.get("crop_compensated", False)),
+            "is_small_distant": bool(det.get("is_small_distant", False)),
+            "area_pct": float(det.get("area_pct", 0.0)),
+            "zoom_refined": bool(det.get("zoom_refined", False)),
+            "applied_rotation_deg": int(det.get("applied_rotation_deg", 0)),
+            "blur_warning": blur_warn,
+            "corrected": corrected,
         })
         rows.append(nutri)
         if units > 0:
@@ -252,6 +284,8 @@ def render_overlay(img_bgr, detections, rows, show_boxes=True, show_masks=True, 
                 det["raw_mask"],
                 class_name=row.get("class_name"),
                 img_bgr=img_bgr,
+                container_mask=det.get("container_mask"),
+                utensil_mask=det.get("utensil_mask"),
             )
         else:
             mask_u8 = (np.asarray(det["mask"]) > 0).astype(np.uint8)
@@ -265,9 +299,15 @@ def render_overlay(img_bgr, detections, rows, show_boxes=True, show_masks=True, 
         if show_boxes and box is not None:
             _draw_corner_box(annotated, box, color_bgr, thickness=2)
 
-        # Đặt nhãn ở góc trên-trái của Bounding Box (hoặc tâm contour lớn nhất)
+        # Đặt nhãn ở góc trên-trái của Bounding Box, đẩy tỷ lệ theo chiều cao ảnh để không bị thẻ góc trên che khuất
+        h_img, w_img = annotated.shape[:2]
+        safe_top_y = max(56, int(round(h_img * 0.14)))
         if box is not None:
-            lx, ly = int(box[0]) + 6, max(6, int(box[1]) - 28)
+            lx, ly = int(box[0]) + 8, max(8, int(box[1]) - max(28, int(round(h_img * 0.05))))
+            if ly < safe_top_y and (lx < int(w_img * 0.42) or lx > int(w_img * 0.54)):
+                ly = max(safe_top_y, int(box[1]) + 10)
+                if lx < 12:
+                    lx = 12
         else:
             contours, _ = cv2.findContours(
                 mask_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE

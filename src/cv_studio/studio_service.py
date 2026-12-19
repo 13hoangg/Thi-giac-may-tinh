@@ -138,6 +138,7 @@ def run_cv_studio_pipeline(
         cm_per_px=calib["cm_per_px"],
         dish_diameter_cm=dish_diameter_cm,
         depth_factor=depth_factor,
+        img_bgr=working_bgr,
     )
     quant_dl = estimate_volume_and_nutrition(
         dl_raw["mask"],
@@ -145,6 +146,7 @@ def run_cv_studio_pipeline(
         cm_per_px=calib["cm_per_px"],
         dish_diameter_cm=dish_diameter_cm,
         depth_factor=depth_factor,
+        img_bgr=working_bgr,
     )
 
     views = {

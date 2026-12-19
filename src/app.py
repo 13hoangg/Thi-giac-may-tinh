@@ -47,6 +47,25 @@ from cv_studio import (
     run_cv_studio_pipeline,
     build_cv_studio_canvas_html,
 )
+from capture_quality import (
+    make_blur_case,
+    make_color_cast_case,
+    make_distant_small_case,
+    make_hard_shadow_case,
+    make_low_light_case,
+    rotate_image_cw,
+)
+from benchmark_cases import (
+    build_scene_preset_image,
+    load_val_classification_summary,
+    run_auto_diagnose_and_fix_comparison,
+    run_calibration_3d_comparison,
+    run_capture_stress_comparison,
+    run_morphology_comparison,
+    run_real_10_sample_audit,
+    run_scene_tray_comparison,
+    run_soup_trio_comparison,
+)
 import ui_styles
 importlib.reload(ui_styles)
 from ui_styles import APP_CSS
@@ -85,11 +104,18 @@ SCENE_MODE_OPTIONS = {
     "Món ăn đơn lẻ": "single",
 }
 
-NAV_VISION = "Nhận diện & Tính Calo"
+CLAHE_MODE_OPTIONS = {
+    "Tự động": "auto",
+    "Bật": "on",
+    "Tắt": "off",
+}
+
+NAV_VISION = "Nhận diện"
 NAV_STUDIO = "Xử lý ảnh"
-NAV_MENU = "Gợi ý Thực đơn"
-NAV_EVAL = "Mô hình & Đánh giá"
-NAV_OPTIONS = [NAV_VISION, NAV_STUDIO, NAV_MENU, NAV_EVAL]
+NAV_VERIFY = "Kiểm chứng"
+NAV_MENU = "Thực đơn"
+NAV_EVAL = "Đánh giá"
+NAV_OPTIONS = [NAV_VISION, NAV_STUDIO, NAV_VERIFY, NAV_MENU, NAV_EVAL]
 
 AUTO_DISH_CALIBRATION = {
     "Phở":        {"diameter_cm": 20.0, "depth_cm": 2.0},
@@ -253,20 +279,33 @@ def run_inference(
     context_w: float,
     group_dishes: bool,
     scene_mode: str,
-    apply_clahe: bool,
+    apply_clahe: str,
+    manual_rotate_deg: int,
+    auto_rotate: bool,
     _image_bytes: bytes,
 ):
     segmenter, _, _, _, _ = load_pipeline()
     img = load_image(img_hash, _image_bytes)
-    _, detections = segmenter.predict(
+    if int(manual_rotate_deg) % 360 != 0:
+        img = rotate_image_cw(img, int(manual_rotate_deg))
+    oriented_img, detections = segmenter.predict(
         img,
         conf_threshold=conf,
         context_weight=context_w,
         group_dishes=group_dishes,
         scene_mode=scene_mode,
         apply_clahe=apply_clahe,
+        auto_rotate=auto_rotate,
     )
-    return detections, dict(segmenter.last_timing_ms)
+    restored_img = segmenter.last_restored_bgr if segmenter.last_restored_bgr is not None else oriented_img
+    return (
+        oriented_img,
+        restored_img,
+        detections,
+        dict(segmenter.last_timing_ms),
+        dict(segmenter.last_capture_diag),
+        list(segmenter.last_restore_actions),
+    )
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
@@ -275,6 +314,61 @@ def run_cached_cv_studio(img_hash: str, params_json: str, _image_bytes: bytes) -
     bgr = load_image(img_hash, _image_bytes)
     params_dict = json.loads(params_json)
     return run_cv_studio_pipeline(bgr, params_dict, seg_m, cal_m)
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def run_cached_real_10_audit(sample_sig: str, sample_dict: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+    seg_m, vol_m, cal_m, _, _ = load_pipeline()
+    return run_real_10_sample_audit(seg_m, cal_m, vol_m, sample_dict, AUTO_DISH_CALIBRATION)
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def load_cached_val_summary(outputs_dir_str: str) -> dict[str, Any]:
+    return load_val_classification_summary(Path(outputs_dir_str))
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def run_cached_verify_case(case_type: str, img_hash: str, params_json: str, _img_bgr: np.ndarray) -> dict[str, Any]:
+    seg_m, vol_m, cal_m, _, _ = load_pipeline()
+    params = json.loads(params_json)
+    if case_type == "auto":
+        return run_auto_diagnose_and_fix_comparison(
+            _img_bgr,
+            seg_m,
+            cal_m,
+            vol_m,
+            AUTO_DISH_CALIBRATION,
+            auto_compensate_crop=bool(params.get("auto_compensate_crop", True)),
+        )
+    if case_type == "soup":
+        return run_soup_trio_comparison(_img_bgr, seg_m, cal_m, vol_m, AUTO_DISH_CALIBRATION)
+    if case_type == "morph":
+        return run_morphology_comparison(_img_bgr, seg_m, cal_m, vol_m, AUTO_DISH_CALIBRATION)
+    if case_type == "scene":
+        return run_scene_tray_comparison(_img_bgr, seg_m, cal_m, vol_m, AUTO_DISH_CALIBRATION)
+    if case_type == "stress":
+        return run_capture_stress_comparison(
+            _img_bgr,
+            defect_type=str(params["defect_type"]),
+            severity=float(params["severity"]),
+            segmenter=seg_m,
+            calorie_calc=cal_m,
+            volume_estimator=vol_m,
+            auto_calib_map=AUTO_DISH_CALIBRATION,
+            compensate_crop=bool(params.get("compensate_crop", True)),
+            is_already_degraded=bool(params.get("is_already_degraded", False)),
+        )
+    return run_calibration_3d_comparison(
+        _img_bgr,
+        segmenter=seg_m,
+        calorie_calc=cal_m,
+        volume_estimator=vol_m,
+        auto_calib_map=AUTO_DISH_CALIBRATION,
+        true_px_per_cm=float(params.get("true_px_per_cm", 26.0)),
+        card_angle_deg=float(params.get("card_angle_deg", 8.0)),
+        darken_card=bool(params.get("darken_card", False)),
+        use_uploaded_as_is=bool(params.get("use_uploaded_as_is", False)),
+    )
 
 
 try:
@@ -302,7 +396,7 @@ target_kcal = daily_stats_pre["target_kcal"]
 # ══════════════════════════════════════════════════════════════
 # THANH ĐẦU TRANG TỐI GIẢN (TÊN DỰ ÁN + ĐIỀU HƯỚNG + HỒ SƠ & CẤU HÌNH)
 # ══════════════════════════════════════════════════════════════
-top_brand, top_nav, top_prof, top_cfg = st.columns([0.92, 3.12, 0.98, 0.66], gap="small", vertical_alignment="center")
+top_brand, top_nav, top_prof, top_cfg = st.columns([0.92, 3.16, 1.02, 0.64], gap="small", vertical_alignment="center")
 
 with top_brand:
     render_html('<div class="nv-brand"><h1 class="nv-brand-title">NutriVision AI</h1></div>')
@@ -340,11 +434,32 @@ with top_cfg:
         scene_label = st.selectbox("Bối cảnh ảnh", list(SCENE_MODE_OPTIONS.keys()), index=0, key="cfg_scene")
         selected_scene_mode = SCENE_MODE_OPTIONS[scene_label]
 
+        clahe_label = st.segmented_control(
+            "Tiền xử lý ánh sáng và nét",
+            options=list(CLAHE_MODE_OPTIONS.keys()),
+            default="Tự động",
+            required=True,
+            width="stretch",
+            key="cfg_clahe_mode",
+        ) or "Tự động"
+        selected_clahe_mode = CLAHE_MODE_OPTIONS[clahe_label]
+
         c_adv1, c_adv2 = st.columns(2)
         with c_adv1:
-            use_clahe = st.checkbox("Cân bằng CLAHE", value=True, key="cfg_clahe")
-        with c_adv2:
             auto_detect_card = st.checkbox("Dò thẻ ATM", value=True, key="cfg_card")
+        with c_adv2:
+            compensate_crop = st.checkbox("Bù mất góc", value=False, key="cfg_comp_crop")
+
+        rot_label = st.segmented_control(
+            "Xoay ảnh thủ công",
+            options=["0°", "90°", "180°", "270°"],
+            default="0°",
+            required=True,
+            width="stretch",
+            key="cfg_rot",
+        ) or "0°"
+        manual_rotate_deg = int(rot_label.replace("°", ""))
+        auto_rotate_exifless = st.checkbox("Tự xoay ảnh mất EXIF", value=False, key="cfg_auto_rot")
 
         size_label = st.select_slider(
             "Cỡ khẩu phần",
@@ -410,18 +525,20 @@ sample_map = discover_sample_images()
 
 def _compute_active_meal(image_bytes: bytes) -> dict[str, Any]:
     img_hash = hashlib.md5(image_bytes).hexdigest()
-    img_bgr = load_image(img_hash, image_bytes)
-    img_orig_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
 
-    raw_detections, timing_info = run_inference(
+    img_bgr, restored_bgr, raw_detections, timing_info, capture_diag, restore_actions = run_inference(
         img_hash,
         conf_thresh,
         context_w,
         merge_plates,
         selected_scene_mode,
-        use_clahe,
+        selected_clahe_mode,
+        manual_rotate_deg,
+        auto_rotate_exifless,
         image_bytes,
     )
+    img_orig_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    img_restored_rgb = cv2.cvtColor(restored_bgr, cv2.COLOR_BGR2RGB)
     resolved_scene = timing_info.get("resolved_scene_mode", "single")
     detections = (
         merge_plate_fragments(raw_detections, calorie_calc, img_bgr.shape)
@@ -446,7 +563,7 @@ def _compute_active_meal(image_bytes: bytes) -> dict[str, Any]:
     )
 
     editor_state_key = (
-        f"overrides_{img_hash}_{conf_thresh}_{context_w}_{merge_plates}_{selected_scene_mode}_{use_clahe}_{len(detections)}"
+        f"overrides_{img_hash}_{conf_thresh}_{context_w}_{merge_plates}_{selected_scene_mode}_{selected_clahe_mode}_{manual_rotate_deg}_{auto_rotate_exifless}_{compensate_crop}_{len(detections)}"
     )
     saved_overrides = st.session_state.get(editor_state_key)
 
@@ -491,6 +608,8 @@ def _compute_active_meal(image_bytes: bytes) -> dict[str, Any]:
             dish_diameter_cm=eff_diam,
             depth_factor=eff_depth_factor,
             depth_map=depth_norm_map,
+            img_bgr=img_bgr,
+            compensate_crop=compensate_crop,
         )
         row_item = single_rows[0]
         row_item["region"] = idx + 1
@@ -510,8 +629,11 @@ def _compute_active_meal(image_bytes: bytes) -> dict[str, Any]:
     return {
         "img_bgr": img_bgr,
         "img_orig_rgb": img_orig_rgb,
+        "img_restored_rgb": img_restored_rgb,
         "detections": detections,
         "timing_info": timing_info,
+        "capture_diag": capture_diag,
+        "restore_actions": restore_actions,
         "ref_card_info": ref_card_info,
         "depth_heatmap_rgb": depth_heatmap_rgb,
         "editor_state_key": editor_state_key,
@@ -604,8 +726,11 @@ if active_nav == NAV_VISION:
 
             img_bgr = meal_state["img_bgr"]
             img_orig_rgb = meal_state["img_orig_rgb"]
+            img_restored_rgb = meal_state.get("img_restored_rgb", img_orig_rgb)
             detections = meal_state["detections"]
             timing_info = meal_state["timing_info"]
+            capture_diag = meal_state.get("capture_diag", {})
+            restore_actions = meal_state.get("restore_actions", [])
             ref_card_info = meal_state["ref_card_info"]
             depth_heatmap_rgb = meal_state["depth_heatmap_rgb"]
             editor_state_key = meal_state["editor_state_key"]
@@ -619,9 +744,11 @@ if active_nav == NAV_VISION:
             with col_left:
                 with st.container(border=True):
                     if detections:
-                        ctrl_c1, ctrl_c2, ctrl_c3 = st.columns([3.0, 0.72, 0.78], vertical_alignment="center")
+                        ctrl_c1, ctrl_c2, ctrl_c3 = st.columns([3.35, 0.60, 0.68], vertical_alignment="center")
                         with ctrl_c1:
-                            view_options = ["So sánh kéo", "Song song", "Độ nổi 3D"]
+                            view_options = ["So sánh", "Song song", "Độ nổi 3D"]
+                            if restore_actions:
+                                view_options.append("Khôi phục")
                             view_mode = st.segmented_control(
                                 "Chế độ xem",
                                 options=view_options,
@@ -644,7 +771,7 @@ if active_nav == NAV_VISION:
                             ref_card=ref_card_info if ref_card_info.get("found") else None,
                         )
 
-                        if view_mode == "So sánh kéo":
+                        if view_mode == "So sánh":
                             cmp_html, _ = build_image_comparison_html(img_orig_rgb, annotated_rgb, max_height_px=430)
                             st.iframe(
                                 cmp_html,
@@ -657,6 +784,12 @@ if active_nav == NAV_VISION:
                                 st.image(annotated_rgb, caption="Phân vùng", alt="Ảnh phân vùng thực thể", width="stretch")
                             with d_c2:
                                 st.image(depth_heatmap_rgb, caption="Độ nổi bề mặt", alt="Bản đồ độ nổi bề mặt", width="stretch")
+                        elif view_mode == "Khôi phục":
+                            r_c1, r_c2 = st.columns(2)
+                            with r_c1:
+                                st.image(img_orig_rgb, caption="Ảnh đầu vào bị lỗi", alt="Ảnh đầu vào trước khi tự động khôi phục", width="stretch")
+                            with r_c2:
+                                st.image(img_restored_rgb, caption="Sau tự động khôi phục", alt="Ảnh sau khi hệ thống tự động phát hiện và khôi phục lỗi", width="stretch")
                         else:
                             sub_l, sub_r = st.columns(2)
                             with sub_l:
@@ -689,6 +822,7 @@ if active_nav == NAV_VISION:
                             hide_index=True,
                             width="stretch",
                             num_rows="fixed",
+                            alt="Bảng chỉnh sửa tên món và số lượng khẩu phần",
                             column_config={
                                 "Vùng": st.column_config.TextColumn("Vùng", disabled=True, width="small"),
                                 "Món ăn": st.column_config.SelectboxColumn(
@@ -781,6 +915,74 @@ if active_nav == NAV_VISION:
                     </div>
                     """)
 
+                    diag_notices: list[str] = []
+                    cap_issues = capture_diag.get("issues", [])
+                    if cap_issues:
+                        act_txt = "; ".join(restore_actions) if restore_actions else "Chưa bật khôi phục"
+                        diag_notices.append(
+                            f"<strong>Bối cảnh ảnh ({html_lib.escape(', '.join(cap_issues))}):</strong> {html_lib.escape(act_txt)}."
+                        )
+                    auto_rot_deg = int(timing_info.get("applied_rotation_deg", 0))
+                    if auto_rot_deg != 0:
+                        diag_notices.append(
+                            f"<strong>Xoay chỉnh hướng tự động (+{auto_rot_deg}°):</strong> Đã hiệu chỉnh ảnh bị xoay mất EXIF (có thể chỉnh lại trong Cấu hình)."
+                        )
+                    small_items = [r for r in active_results if r.get("is_small_distant")]
+                    if small_items:
+                        s0 = small_items[0]
+                        diag_notices.append(
+                            f"<strong>Chụp xa / món ăn nhỏ ({s0['area_pct']:.1f}% khung):</strong> Đã cắt phóng đại ROI 2 bước và tắt trộn nền bàn để tăng độ chính xác."
+                        )
+                    steep_items = [r for r in active_results if r.get("is_steep_tilt")]
+                    if steep_items:
+                        t0 = steep_items[0]
+                        diag_notices.append(
+                            f"<strong>Góc chụp quá nghiêng hoặc quá thấp (θ = {t0['tilt_angle_deg']:.1f}°):</strong> Đã kẹp tỷ lệ trục dọc chống phồng thể tích; nên chụp ở góc 30°–55° để đo chính xác hơn."
+                        )
+                    cropped_items = [
+                        r for r in active_results
+                        if r.get("is_cropped")
+                        and (
+                            float(r.get("missing_pct", 0.0)) >= 5.0
+                            or len(r.get("touched_edges_vi", [])) >= 2
+                            or float(r.get("border_contact_ratio", 0.0)) >= 0.14
+                        )
+                    ]
+                    if cropped_items:
+                        c0 = cropped_items[0]
+                        edges_txt = ", ".join(c0.get("touched_edges_vi", [])) or "biên khung"
+                        miss_v = float(c0.get("missing_pct", 0.0))
+                        if miss_v >= 5.0:
+                            comp_note = (
+                                f"Đã bật bù diện tích theo cung elip (~{miss_v:.0f}%)."
+                                if c0.get("crop_compensated")
+                                else f"Đang dùng khớp elip cung trong (ước tính thiếu ~{miss_v:.0f}%); bật <strong>Bù mất góc</strong> trong Cấu hình nếu muốn ngoại suy phần ngoài khung."
+                            )
+                        else:
+                            comp_note = "Món ăn chụp sát viền khung hình, đã kích hoạt bảo vệ mặt nạ cận cảnh."
+                        diag_notices.append(
+                            f"<strong>Mất góc / tràn khung ({html_lib.escape(edges_txt)}):</strong> {comp_note}"
+                        )
+                    ambig_items = [r for r in active_results if r.get("ambiguous")]
+                    if ambig_items:
+                        a0 = ambig_items[0]
+                        det0 = detections[a0["region"] - 1] if a0["region"] - 1 < len(detections) else {}
+                        chroma_info = det0.get("broth_chroma") or {}
+                        chroma_note = (
+                            f" Sắc độ nước/mặt món: a*={chroma_info.get('mean_a', 0):.1f}, đỏ-cam {chroma_info.get('red_orange_pct', 0):.0f}%."
+                            if chroma_info
+                            else ""
+                        )
+                        diag_notices.append(
+                            f"<strong>Độ tin cậy thấp hoặc ảnh mờ:</strong> #{a0['region']} khả dĩ {html_lib.escape(a0['name_vi'])} ({a0['confidence']:.0f}%) hoặc {html_lib.escape(a0['alt_text'])}.{html_lib.escape(chroma_note)}"
+                        )
+                    if diag_notices:
+                        render_html(
+                            '<div class="callout-card warning"><div class="callout-body">'
+                            + "<br>".join(diag_notices)
+                            + "</div></div>"
+                        )
+
                     total_macro_g = total_protein + total_carbs + total_fat
                     if total_macro_g > 0:
                         pro_share = total_protein / total_macro_g * 100.0
@@ -828,7 +1030,12 @@ if active_nav == NAV_VISION:
                                     plot_bgcolor="rgba(0,0,0,0)",
                                     font=dict(family=FONT_STACK_INTER, color="#0F172A"),
                                 )
-                                st.plotly_chart(fig_donut, width="stretch", config={"displayModeBar": False})
+                                st.plotly_chart(
+                                    fig_donut,
+                                    width="stretch",
+                                    config={"displayModeBar": False},
+                                    alt="Biểu đồ tỷ lệ thành phần đa lượng Đạm, Đường bột và Chất béo",
+                                )
 
                             with mc_right:
                                 render_html(f"""
@@ -874,6 +1081,7 @@ if active_nav == NAV_VISION:
                             df_items[show_cols].rename(columns=col_map),
                             width="stretch",
                             hide_index=True,
+                            alt="Bảng chi tiết dinh dưỡng từng món ăn trên mâm",
                         )
                 elif not detections:
                     render_html("""
@@ -944,6 +1152,7 @@ if active_nav == NAV_VISION:
                                 math_df[math_cols].rename(columns=math_col_map),
                                 width="stretch",
                                 hide_index=True,
+                                alt="Bảng thông số hình học mặt nạ và ước lượng thể tích",
                             )
                             st.latex(
                                 r"S_{\text{real}} = \text{cnt\_area} \times L_{\text{ppx}} \times L_{\text{ppy}}, \quad "
@@ -1319,7 +1528,12 @@ elif active_nav == NAV_STUDIO:
                         legend=dict(orientation="h", y=1.12, x=1.0, xanchor="right", font=dict(size=11, family=FONT_STACK_INTER)),
                         font=dict(family=FONT_STACK_INTER, color="#0F172A"),
                     )
-                    st.plotly_chart(fig_h, width="stretch", config={"displayModeBar": False})
+                    st.plotly_chart(
+                        fig_h,
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        alt=f"Lược đồ phân bố màu 64-bin không gian {h_space}",
+                    )
 
             with c_h2:
                 with st.container(border=True):
@@ -1446,7 +1660,12 @@ elif active_nav == NAV_STUDIO:
                         yaxis=dict(title="%", gridcolor="#F1F5F9"),
                         font=dict(family=FONT_STACK_INTER, color="#0F172A", size=11),
                     )
-                    st.plotly_chart(fig_lbp, width="stretch", config={"displayModeBar": False})
+                    st.plotly_chart(
+                        fig_lbp,
+                        width="stretch",
+                        config={"displayModeBar": False},
+                        alt="Biểu đồ phân bố kết cấu Uniform LBP vùng món ăn",
+                    )
 
         else:
             q_dl = s6["quant_dl"]
@@ -1508,7 +1727,664 @@ elif active_nav == NAV_STUDIO:
 
 
 # ══════════════════════════════════════════════════════════════
-# VIEW 3: GỢI Ý THỰC ĐƠN
+# VIEW 3: KIỂM CHỨNG THỰC NGHIỆM TRƯỚC / SAU (4 THÁCH THỨC & 4 BỐI CẢNH KHÓ)
+# ══════════════════════════════════════════════════════════════
+elif active_nav == NAV_VERIFY:
+    render_html("""
+    <div class="section-bar" style="margin-top:0.1rem;">
+        <span class="sb-heading">Đối chiếu thực nghiệm Trước và Sau trực tiếp trên ứng dụng</span>
+        <span class="sb-note">Chạy trực tiếp trên ảnh thực tế hoặc ảnh tải lên, so sánh Baseline cũ với pipeline đã nâng cấp</span>
+    </div>
+    """)
+
+    verify_cases = [
+        "Tự động quét lỗi",
+        "1. Nhóm món nước",
+        "2. Đa hình thái",
+        "3. Đơn món và Mâm cơm",
+        "4. Mô phỏng 9 lỗi",
+        "5. Thẻ chuẩn và Độ nổi 3D",
+    ]
+    active_vcase = st.segmented_control(
+        "Chọn nhóm kịch bản kiểm chứng",
+        options=verify_cases,
+        default=verify_cases[0],
+        required=True,
+        width="stretch",
+        label_visibility="collapsed",
+        key="verify_case_nav",
+    ) or verify_cases[0]
+
+    def _load_sample_bgr(dish_vi_name: str) -> tuple[str, np.ndarray] | tuple[None, None]:
+        meta = sample_map.get(dish_vi_name)
+        if not meta or not Path(meta["path"]).exists():
+            return None, None
+        raw_b = Path(meta["path"]).read_bytes()
+        h_val = hashlib.md5(raw_b).hexdigest()
+        return h_val, load_image(h_val, raw_b)
+
+    # ── KỊCH BẢN 0 (MẶC ĐỊNH): TỰ ĐỘNG PHÁT HIỆN TOÀN BỘ 10 LỖI & TỰ SỬA ──
+    if active_vcase == verify_cases[0]:
+        render_html("""
+        <div class="callout-card info" style="margin-top:0.25rem;">
+            <div class="callout-body">
+                <strong>Không cần chọn loại lỗi thủ công:</strong> Tải lên bất kỳ ảnh thực tế nào (hoặc chọn 1 ca thử nhanh bên dưới), hệ thống sẽ tự động quét đồng thời <strong>10 tiêu chí lỗi</strong> (ám đèn vàng, thiếu sáng, ngược sáng, bóng đổ gắt, mờ, xoay mất EXIF, mất góc/tràn khung, chụp xa, góc thấp, nhầm món nước) và tự kích hoạt đúng tổ hợp khôi phục.
+            </div>
+        </div>
+        """)
+
+        a_c1, a_c2 = st.columns([1.8, 1.5], gap="medium", vertical_alignment="bottom")
+        auto_demo_presets = [
+            "Phở ám đèn vàng (mẫu thử tự động)",
+            "Cơm tấm bóng đổ gắt (mẫu thử tự động)",
+            "Cơm tấm thiếu sáng (mẫu thử tự động)",
+            "Cơm tấm mờ nặng (mẫu thử tự động)",
+            "Phở chụp quá xa (mẫu thử tự động)",
+            "Bún riêu ảnh chuẩn (kiểm tra 0 báo lỗi giả)",
+        ]
+        with a_c1:
+            up_auto = st.file_uploader(
+                "Tải ảnh thực tế bất kỳ để hệ thống tự phát hiện và sửa lỗi",
+                type=["jpg", "jpeg", "png"],
+                key="ver_auto_up",
+            )
+        with a_c2:
+            picked_auto_demo = st.selectbox(
+                "Hoặc thử nhanh trên ảnh lỗi hỗn hợp (hệ thống tự đoán lỗi)",
+                options=auto_demo_presets,
+                index=0,
+                key="ver_auto_preset",
+            )
+
+        if up_auto is not None:
+            raw_b = up_auto.getvalue()
+            ih_auto = hashlib.md5(raw_b).hexdigest()
+            bgr_auto = load_image(ih_auto, raw_b)
+        else:
+            if "ám đèn vàng" in picked_auto_demo:
+                ih_base, base_bgr = _load_sample_bgr("Phở")
+                bgr_auto = make_color_cast_case(base_bgr, warmth=1.0) if base_bgr is not None else None
+                ih_auto = f"auto_cast_{ih_base}"
+            elif "bóng đổ gắt" in picked_auto_demo:
+                ih_base, base_bgr = _load_sample_bgr("Cơm tấm")
+                bgr_auto = make_hard_shadow_case(base_bgr, strength=0.72) if base_bgr is not None else None
+                ih_auto = f"auto_shad_{ih_base}"
+            elif "thiếu sáng" in picked_auto_demo:
+                ih_base, base_bgr = _load_sample_bgr("Cơm tấm")
+                bgr_auto = make_low_light_case(base_bgr, gain=0.25, noise_std=5.5) if base_bgr is not None else None
+                ih_auto = f"auto_low_{ih_base}"
+            elif "mờ nặng" in picked_auto_demo:
+                ih_base, base_bgr = _load_sample_bgr("Cơm tấm")
+                bgr_auto = make_blur_case(base_bgr, sigma=4.0) if base_bgr is not None else None
+                ih_auto = f"auto_blur_{ih_base}"
+            elif "chụp quá xa" in picked_auto_demo:
+                ih_base, base_bgr = _load_sample_bgr("Phở")
+                bgr_auto = make_distant_small_case(base_bgr, scale=0.22) if base_bgr is not None else None
+                ih_auto = f"auto_far_{ih_base}"
+            else:
+                ih_auto, bgr_auto = _load_sample_bgr("Bún riêu")
+
+        if bgr_auto is not None and ih_auto is not None:
+            with st.spinner("Đang tự động quét 10 tiêu chí lỗi và đối chiếu Trước / Sau…"):
+                res0 = run_cached_verify_case("auto", ih_auto, json.dumps({"auto_compensate_crop": True}), bgr_auto)
+
+            det_issues = res0["detected_issues"]
+            if det_issues:
+                iss_chips = "".join(f'<span class="cv-chip">{html_lib.escape(x)}</span>' for x in det_issues)
+                act_line = "; ".join(res0["actions"]) if res0["actions"] else "Đã tự động điều chỉnh tham số hình học và phân vùng."
+                render_html(f"""
+                <div class="callout-card warning">
+                    <div class="callout-body">
+                        <strong>Hệ thống tự phát hiện {len(det_issues)} vấn đề:</strong>
+                        <div class="cv-chip-row" style="margin:0.35rem 0;">{iss_chips}</div>
+                        <strong>Hành động tự khắc phục:</strong> {html_lib.escape(act_line)}
+                    </div>
+                </div>
+                """)
+            else:
+                render_html("""
+                <div class="callout-card good">
+                    <div class="callout-body">
+                        <strong>Ảnh đạt chuẩn (0 lỗi phát hiện):</strong> Hệ thống tự giữ nguyên ảnh RGB gốc để tránh làm lệch màu phân loại (0% biến đổi thừa).
+                    </div>
+                </div>
+                """)
+
+            g0_1, g0_2, g0_3, g0_4 = st.columns(4, gap="small")
+            with g0_1:
+                st.image(res0["input_rgb"], caption="1. Ảnh đầu vào", alt="Ảnh đầu vào đưa vào hệ thống quét tự động", width="stretch")
+            with g0_2:
+                st.image(
+                    res0["restored_rgb"],
+                    caption="2. Sau tự động khôi phục" if res0["has_restoration"] else "2. Giữ nguyên RGB chuẩn",
+                    alt="Ảnh sau khi hệ thống tự động khôi phục hoặc giữ nguyên chuẩn",
+                    width="stretch",
+                )
+            with g0_3:
+                st.image(res0["before_rgb"], caption="3. Trước (Baseline cũ chưa tự sửa)", alt="Kết quả phân vùng và nhận diện của pipeline cũ trước khi tự sửa lỗi", width="stretch")
+            with g0_4:
+                st.image(res0["after_rgb"], caption="4. Sau (Tự phát hiện và sửa lỗi)", alt="Kết quả phân vùng và nhận diện sau khi hệ thống tự phát hiện và sửa lỗi", width="stretch")
+
+            st.dataframe(
+                pd.DataFrame(res0["compare_rows"]),
+                width="stretch",
+                hide_index=True,
+                alt="Bảng so sánh định lượng Trước và Sau chế độ tự động phát hiện lỗi",
+            )
+            with st.expander("Chi tiết bảng tự quét 10 tiêu chí lỗi", expanded=True):
+                st.dataframe(
+                    pd.DataFrame(res0["checklist"]),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Bảng chi tiết kết quả tự động quét 10 tiêu chí lỗi và hành động khôi phục tương ứng",
+                )
+
+    # ── KỊCH BẢN 1: NHÓM MÓN NƯỚC DỄ NHẦM LẪN ──
+    elif active_vcase == verify_cases[1]:
+        c_sel1, c_sel2 = st.columns([2.2, 1.3], gap="medium", vertical_alignment="bottom")
+        soup_choices = [d for d in ["Bún riêu", "Phở", "Bún bò Huế", "Bánh mì"] if d in sample_map]
+        with c_sel1:
+            picked_soup = st.selectbox(
+                "Chọn ảnh mẫu nhóm món dễ nhầm lẫn",
+                options=soup_choices or list(sample_map.keys()),
+                index=0,
+                key="ver_soup_dish",
+            )
+        with c_sel2:
+            up_soup = st.file_uploader(
+                "Hoặc tải ảnh món nước thực tế",
+                type=["jpg", "jpeg", "png"],
+                key="ver_soup_up",
+            )
+
+        if up_soup is not None:
+            raw_b = up_soup.getvalue()
+            ih = hashlib.md5(raw_b).hexdigest()
+            bgr_in = load_image(ih, raw_b)
+            src_label = f"Ảnh tải lên ({up_soup.name})"
+        else:
+            ih, bgr_in = _load_sample_bgr(picked_soup)
+            src_label = f"Ảnh mẫu: {picked_soup}"
+
+        if bgr_in is not None and ih is not None:
+            with st.spinner("Đang đối chiếu Baseline CLAHE gộp với Tách luồng Dual-Stream…"):
+                res1 = run_cached_verify_case("soup", ih, "{}", bgr_in)
+
+            rb, ra = res1["before_row"], res1["after_row"]
+            chroma = res1["broth_chroma"]
+
+            b_lbl = f"{rb['name_vi']} ({rb['confidence']:.1f}%)" if rb else "Không phát hiện"
+            a_lbl = f"{ra['name_vi']} ({ra['confidence']:.1f}%)" if ra else "Không phát hiện"
+            a_ambig = f"Cảnh báo mơ hồ: {ra['alt_text']}" if (ra and ra.get("ambiguous")) else "Xác nhận tin cậy cao"
+
+            render_html(f"""
+            <div class="bento-kpi-grid">
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Trước (CLAHE gộp, không ngữ cảnh)</div>
+                    <div class="bk-value" style="font-size:1.18rem;">{html_lib.escape(b_lbl)}</div>
+                    <div class="bk-sub">{html_lib.escape(src_label)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Sau (Tách luồng + Ngữ cảnh)</div>
+                    <div class="bk-value" style="font-size:1.18rem;color:#047857;">{html_lib.escape(a_lbl)}</div>
+                    <div class="bk-sub">{html_lib.escape(a_ambig)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Sắc độ nước dùng (CIE-LAB)</div>
+                    <div class="bk-value" style="font-size:1.18rem;">a* {chroma['mean_a']:+.1f} / b* {chroma['mean_b']:+.1f}</div>
+                    <div class="bk-sub">Tỷ lệ đỏ cam: {chroma['red_orange_pct']:.1f}%</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Đặc trưng sắc độ suy luận</div>
+                    <div class="bk-value" style="font-size:0.95rem;line-height:1.3;">{html_lib.escape(chroma['profile_vi'])}</div>
+                    <div class="bk-sub">Giữ RGB gốc cho nhánh phân loại</div>
+                </div>
+            </div>
+            """)
+
+            v1_l, v1_r = st.columns(2, gap="medium")
+            with v1_l:
+                st.image(
+                    res1["before_rgb"],
+                    caption=f"Trước: CLAHE gộp chung + tắt ngữ cảnh ({b_lbl})",
+                    alt="Kết quả phân loại trước nâng cấp dùng CLAHE gộp chung",
+                    width="stretch",
+                )
+            with v1_r:
+                st.image(
+                    res1["after_rgb"],
+                    caption=f"Sau: Tách luồng Dual-Stream + ngữ cảnh ({a_lbl})",
+                    alt="Kết quả phân loại sau nâng cấp dùng tách luồng Dual-Stream",
+                    width="stretch",
+                )
+
+            p_rows = []
+            for rank in range(3):
+                tb = res1["top3_before"][rank] if rank < len(res1["top3_before"]) else {"name_vi": "—", "conf_pct": 0.0}
+                ta = res1["top3_after"][rank] if rank < len(res1["top3_after"]) else {"name_vi": "—", "conf_pct": 0.0}
+                p_rows.append({
+                    "Hạng": f"Top-{rank + 1}",
+                    "Trước (CLAHE gộp)": f"{tb['name_vi']} ({tb['conf_pct']:.1f}%)",
+                    "Sau (RGB gốc tách luồng)": f"{ta['name_vi']} ({ta['conf_pct']:.1f}%)",
+                })
+            st.dataframe(
+                pd.DataFrame(p_rows),
+                width="stretch",
+                hide_index=True,
+                alt="Bảng so sánh Top-3 xác suất phân loại trước và sau tách luồng Dual-Stream",
+            )
+
+            here_v = Path(__file__).resolve().parent
+            out_dir_v = here_v.parent / "outputs" if (here_v.parent / "outputs").exists() else Path.cwd() / "outputs"
+            val_sum = load_cached_val_summary(str(out_dir_v))
+            if val_sum.get("available"):
+                render_html(
+                    f'<div class="section-bar"><span class="sb-heading">Thống kê tập kiểm thử thực tế ({val_sum["total"]:,} ảnh)</span>'
+                    f'<span class="sb-note">Độ chính xác tổng thể Top-1: {val_sum["top1_pct"]:.2f}% ({val_sum["correct"]:,}/{val_sum["total"]:,})</span></div>'
+                )
+                st.dataframe(
+                    pd.DataFrame(val_sum["soup_rows"]),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Bảng độ chính xác và ma trận nhầm lẫn nhóm món nước trên tập kiểm thử 2019 ảnh",
+                )
+
+    # ── KỊCH BẢN 2: ĐA HÌNH THÁI (OTSU CỔ ĐIỂN vs YOLOv8 THÔ vs HẬU KỲ PHÂN LỚP) ──
+    elif active_vcase == verify_cases[2]:
+        c_m1, c_m2 = st.columns([2.2, 1.3], gap="medium", vertical_alignment="bottom")
+        morph_choices = [d for d in ["Cơm tấm", "Bún bò Huế", "Bánh xèo", "Bánh cuốn", "Bánh mì", "Phở"] if d in sample_map]
+        with c_m1:
+            picked_m = st.selectbox(
+                "Chọn ảnh mẫu theo nhóm hình thái",
+                options=morph_choices or list(sample_map.keys()),
+                index=0,
+                key="ver_morph_dish",
+            )
+        with c_m2:
+            up_m = st.file_uploader(
+                "Hoặc tải ảnh món ăn thực tế",
+                type=["jpg", "jpeg", "png"],
+                key="ver_morph_up",
+            )
+
+        if up_m is not None:
+            raw_b = up_m.getvalue()
+            ih = hashlib.md5(raw_b).hexdigest()
+            bgr_in = load_image(ih, raw_b)
+        else:
+            ih, bgr_in = _load_sample_bgr(picked_m)
+
+        if bgr_in is not None and ih is not None:
+            with st.spinner("Đang đối chiếu Otsu cổ điển, YOLOv8-Seg thô và Hậu kỳ phân lớp…"):
+                res2 = run_cached_verify_case("morph", ih, "{}", bgr_in)
+
+            if not res2.get("found"):
+                st.warning("Không phát hiện vùng món ăn trong ảnh tải lên.")
+            else:
+                render_html(f"""
+                <div class="callout-card info">
+                    <div class="callout-body">
+                        <strong>Món nhận diện:</strong> {html_lib.escape(res2['dish_vi'])} &bull;
+                        <strong>Chiến lược hậu kỳ:</strong> {html_lib.escape(res2['postprocess_label'])} &bull;
+                        <strong>Điểm ảnh bù khuyết thêm:</strong> +{res2['added_px']:,} px (chỉ kích hoạt trên nhóm lỏng/nhiều thành phần, giữ nguyên 100% biên sắc nét cho khối rắn).
+                    </div>
+                </div>
+                """)
+                m_c1, m_c2, m_c3, m_c4 = st.columns(4, gap="small")
+                with m_c1:
+                    st.image(res2["otsu_rgb"], caption="1. Otsu CIE-LAB cổ điển", alt="Mặt nạ phân đoạn Otsu cổ điển", width="stretch")
+                with m_c2:
+                    st.image(res2["raw_rgb"], caption="2. YOLOv8-Seg thô", alt="Mặt nạ nhị phân thô của YOLOv8-Seg", width="stretch")
+                with m_c3:
+                    st.image(res2["proc_rgb"], caption="3. Hậu kỳ phân lớp + HSV/LAB", alt="Mặt nạ sau hậu kỳ phân lớp theo hình thái", width="stretch")
+                with m_c4:
+                    st.image(res2["diff_rgb"], caption="4. Bản đồ bù khuyết (cam = vùng bù)", alt="Bản đồ chênh lệch điểm ảnh được bù khuyết bởi hình thái học", width="stretch")
+
+                st.dataframe(
+                    pd.DataFrame(res2["table_rows"]),
+                    width="stretch",
+                    hide_index=True,
+                    alt="Bảng đối chiếu diện tích, IoU, Dice, thể tích và năng lượng giữa 3 phương pháp phân đoạn",
+                )
+
+    # ── KỊCH BẢN 3: ĐƠN MÓN CẬN CẢNH vs MÂM CƠM NHIỀU MÓN ──
+    elif active_vcase == verify_cases[3]:
+        scene_presets = {
+            "Mâm 2 món (Phở + Cơm tấm)": "tray_2",
+            "Mâm 3 món (Phở + Gỏi cuốn + Bánh xèo)": "tray_3",
+            "Đơn món nhiều thành phần (Cơm tấm)": "single_comtam",
+            "Nhiều chén nhỏ (Bánh bèo)": "multi_banhbeo",
+        }
+        s_c1, s_c2 = st.columns([2.2, 1.3], gap="medium", vertical_alignment="bottom")
+        with s_c1:
+            picked_scene = st.selectbox(
+                "Chọn kịch bản đơn món hoặc mâm cơm từ ảnh thực tế",
+                options=list(scene_presets.keys()),
+                index=0,
+                key="ver_scene_preset",
+            )
+        with s_c2:
+            up_scene = st.file_uploader(
+                "Hoặc tải ảnh mâm cơm thực tế",
+                type=["jpg", "jpeg", "png"],
+                key="ver_scene_up",
+            )
+
+        if up_scene is not None:
+            raw_b = up_scene.getvalue()
+            ih = hashlib.md5(raw_b).hexdigest()
+            bgr_in = load_image(ih, raw_b)
+        else:
+            preset_k = scene_presets[picked_scene]
+            bgr_in = build_scene_preset_image(preset_k, sample_map)
+            ih = f"preset_{preset_k}"
+
+        if bgr_in is not None:
+            with st.spinner("Đang đối chiếu chế độ đơn món cũ với rào cản tô/đĩa tự động…"):
+                res3 = run_cached_verify_case("scene", ih, "{}", bgr_in)
+
+            b_names = ", ".join(f"{r['name_vi']} ({r['confidence']:.0f}%)" for r in res3["before_rows"]) or "Không phát hiện"
+            a_names = ", ".join(f"{r['name_vi']} ({r['confidence']:.0f}%)" for r in res3["after_rows"]) or "Không phát hiện"
+            mode_vi = "Mâm cơm nhiều món (tray)" if res3["resolved_mode"] == "tray" else "Đơn món (single)"
+
+            render_html(f"""
+            <div class="bento-kpi-grid">
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Trước (Ép đơn món, ngữ cảnh 0,55)</div>
+                    <div class="bk-value" style="font-size:1.15rem;">{len(res3['before_rows'])} thực thể</div>
+                    <div class="bk-sub">{html_lib.escape(b_names)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Sau (Rào cản tô/đĩa + α_eff ≤ 0,10)</div>
+                    <div class="bk-value" style="font-size:1.15rem;color:#047857;">{len(res3['after_rows'])} thực thể</div>
+                    <div class="bk-sub">{html_lib.escape(a_names)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Chế độ tự nhận diện</div>
+                    <div class="bk-value" style="font-size:1.05rem;">{html_lib.escape(mode_vi)}</div>
+                    <div class="bk-sub">Tự phân nhánh theo bố cục thực tế</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Tổng năng lượng mâm (Sau)</div>
+                    <div class="bk-value" style="font-size:1.18rem;color:#B91C1C;">{res3['after_totals']['calories']:,.0f} kcal</div>
+                    <div class="bk-sub">Trước: {res3['before_totals']['calories']:,.0f} kcal</div>
+                </div>
+            </div>
+            """)
+
+            sc_l, sc_r = st.columns(2, gap="medium")
+            with sc_l:
+                st.image(
+                    res3["before_rgb"],
+                    caption=f"Trước: Ép đơn món ({len(res3['before_rows'])} vùng: {b_names})",
+                    alt="Kết quả gom cụm trước nâng cấp khi ép chế độ đơn món",
+                    width="stretch",
+                )
+            with sc_r:
+                st.image(
+                    res3["after_rgb"],
+                    caption=f"Sau: Rào cản tô/đĩa tự động ({len(res3['after_rows'])} vùng: {a_names})",
+                    alt="Kết quả tách món sau nâng cấp dùng rào cản tô và đĩa",
+                    width="stretch",
+                )
+
+            if res3["after_rows"]:
+                df_sc = pd.DataFrame([
+                    {
+                        "Vùng": f"#{r['region']}",
+                        "Món ăn": r["name_vi"],
+                        "Tin cậy (%)": r["confidence"],
+                        "Thể tích (cm³)": r["volume_cm3"],
+                        "Khối lượng (g)": r["weight_g"],
+                        "Năng lượng (kcal)": r["calories"],
+                    }
+                    for r in res3["after_rows"]
+                ])
+                st.dataframe(
+                    df_sc,
+                    width="stretch",
+                    hide_index=True,
+                    alt="Bảng kết quả từng món ăn tách được trên mâm cơm sau nâng cấp",
+                )
+
+    # ── KỊCH BẢN 4: MÔ PHỎNG CÓ KIỂM SOÁT 9 BỐI CẢNH & CHIẾU SÁNG KHÓ ──
+    elif active_vcase == verify_cases[4]:
+        st.caption(
+            "Chế độ mô phỏng có kiểm soát từ ảnh mẫu chuẩn để trình diễn riêng từng lỗi; "
+            "với ảnh chụp thật chưa biết lỗi gì, hãy dùng tab Tự động quét lỗi ngay bên cạnh."
+        )
+        defect_map = {
+            "Ám đèn vàng (WB)": "color_cast",
+            "Bóng đổ gắt": "hard_shadow",
+            "Mờ (mất nét)": "blur",
+            "Mất góc / Tràn khung": "cropped",
+            "Ngược sáng": "backlit",
+            "Thiếu sáng": "low_light",
+            "Xoay sai hướng": "rotated",
+            "Chụp xa (món nhỏ)": "distant",
+            "Góc quá nghiêng / thấp": "steep_tilt",
+        }
+        defect_lbl = st.pills(
+            "Chọn lỗi bối cảnh hoặc chiếu sáng cần kiểm chứng",
+            options=list(defect_map.keys()),
+            default="Bóng đổ gắt",
+            selection_mode="single",
+            key="verify_defect_nav",
+        ) or "Bóng đổ gắt"
+        defect_key = defect_map[defect_lbl]
+
+        d_c1, d_c2, d_c3 = st.columns([1.4, 1.4, 1.2], gap="medium", vertical_alignment="bottom")
+        default_dish_for_defect = {
+            "color_cast": "Phở",
+            "hard_shadow": "Cơm tấm",
+            "blur": "Cơm tấm",
+            "cropped": "Bún bò Huế",
+            "backlit": "Cơm tấm",
+            "low_light": "Cơm tấm",
+            "rotated": "Cơm tấm",
+            "distant": "Phở",
+            "steep_tilt": "Phở",
+        }.get(defect_key, "Phở")
+        sample_names_all = list(sample_map.keys())
+        def_idx = sample_names_all.index(default_dish_for_defect) if default_dish_for_defect in sample_names_all else 0
+
+        with d_c1:
+            picked_st_dish = st.selectbox(
+                "Ảnh gốc thực tế để tạo ca kiểm chứng",
+                options=sample_names_all,
+                index=def_idx,
+                key=f"ver_stress_dish_{defect_key}",
+            )
+        with d_c2:
+            if defect_key == "color_cast":
+                sev_val = st.slider("Độ ấm đèn vàng (warmth)", 0.5, 1.3, 1.0, 0.1, key="ver_sev_cast")
+            elif defect_key == "hard_shadow":
+                sev_val = st.slider("Độ đậm bóng đổ gắt", 0.45, 0.82, 0.72, 0.03, key="ver_sev_shadow")
+            elif defect_key == "blur":
+                sev_val = st.slider("Độ mờ Gaussian (σ)", 2.0, 5.5, 4.0, 0.5, key="ver_sev_blur")
+            elif defect_key == "cropped":
+                sev_val = st.slider("Tỷ lệ khung giữ lại (≤0,62 = tràn 4 mép)", 0.52, 0.85, 0.72, 0.02, key="ver_sev_crop")
+            elif defect_key == "backlit":
+                sev_val = st.slider("Cường độ ngược sáng", 0.5, 1.25, 1.0, 0.05, key="ver_sev_backlit")
+            elif defect_key == "rotated":
+                sev_val = float(st.select_slider("Góc xoay mô phỏng (mất EXIF)", options=[90, 180, 270], value=270, key="ver_sev_rot"))
+            elif defect_key == "distant":
+                sev_val = st.slider("Tỷ lệ kích thước món trên bàn", 0.20, 0.40, 0.24, 0.02, key="ver_sev_dist")
+            elif defect_key == "steep_tilt":
+                sev_val = st.slider("Độ nghiêng phối cảnh (góc thấp)", 0.40, 0.68, 0.58, 0.02, key="ver_sev_tilt")
+            else:
+                sev_val = st.slider("Hệ số tối (gain)", 0.18, 0.50, 0.25, 0.03, key="ver_sev_lowlight")
+        with d_c3:
+            up_stress = st.file_uploader(
+                "Hoặc tải ảnh thực tế",
+                type=["jpg", "jpeg", "png"],
+                key="ver_stress_up",
+            )
+
+        opt_s1, opt_s2 = st.columns([1.5, 1.5], gap="medium")
+        with opt_s1:
+            already_deg = st.checkbox(
+                "Ảnh tải lên đã có sẵn lỗi bối cảnh/chiếu sáng (không mô phỏng thêm)",
+                value=False,
+                key="ver_already_deg",
+            )
+        with opt_s2:
+            ver_comp_crop = st.checkbox(
+                "Bật bù diện tích mất góc theo cung elip",
+                value=True,
+                key="ver_comp_crop",
+                disabled=(defect_key != "cropped"),
+            )
+
+        if up_stress is not None:
+            raw_b = up_stress.getvalue()
+            ih = hashlib.md5(raw_b).hexdigest()
+            bgr_in = load_image(ih, raw_b)
+            use_as_degraded = bool(already_deg)
+        else:
+            ih, bgr_in = _load_sample_bgr(picked_st_dish)
+            use_as_degraded = False
+
+        if bgr_in is not None and ih is not None:
+            st_params = json.dumps({
+                "defect_type": defect_key,
+                "severity": round(float(sev_val), 3),
+                "compensate_crop": bool(ver_comp_crop),
+                "is_already_degraded": use_as_degraded,
+            }, sort_keys=True)
+            with st.spinner(f"Đang kiểm chứng bối cảnh {defect_lbl}…"):
+                res4 = run_cached_verify_case("stress", ih, st_params, bgr_in)
+
+            diag4 = res4["diag"]
+            dm4 = diag4.get("metrics", {})
+            chips_4 = [
+                f"Chẩn đoán: {diag4.get('summary_vi', '')}",
+                f"Laplacian(640): {dm4.get('lap_var_640', 0)}",
+                f"Độ sáng L*: {dm4.get('l_mean', 0)}",
+                f"Lệch b* sáng: {dm4.get('bright_b', 0):+.1f} (R/B={dm4.get('rb_ratio', 1.0):.2f})",
+                f"Bóng tâm: {dm4.get('shadow_blob_pct', 0):.1f}%",
+            ]
+            if res4.get("actions"):
+                chips_4.append("Xử lý: " + "; ".join(res4["actions"]))
+            chips_html = "".join(f'<span class="cv-chip">{html_lib.escape(c)}</span>' for c in chips_4)
+            render_html(f'<div class="cv-chip-row">{chips_html}</div>')
+
+            g4_1, g4_2, g4_3, g4_4 = st.columns(4, gap="small")
+            with g4_1:
+                st.image(res4["degraded_rgb"], caption=f"1. Đầu vào ({defect_lbl})", alt=f"Ảnh đầu vào bị suy biến theo bối cảnh {defect_lbl}", width="stretch")
+            with g4_2:
+                st.image(res4["restored_rgb"], caption=f"2. {res4['restored_caption']}", alt=res4["restored_caption"], width="stretch")
+            with g4_3:
+                st.image(res4["before_rgb"], caption=f"3. {res4['before_caption']}", alt=res4["before_caption"], width="stretch")
+            with g4_4:
+                st.image(res4["after_rgb"], caption=f"4. {res4['after_caption']}", alt=res4["after_caption"], width="stretch")
+
+            st.dataframe(
+                pd.DataFrame(res4["metrics_rows"]),
+                width="stretch",
+                hide_index=True,
+                alt=f"Bảng đối chiếu định lượng trước và sau khi xử lý bối cảnh {defect_lbl}",
+            )
+
+    # ── KỊCH BẢN 5: THẺ CHUẨN ISO ID-1 & TÍCH PHÂN ĐỘ NỔI 3D ──
+    else:
+        c5_1, c5_2, c5_3, c5_4 = st.columns([1.3, 1.1, 1.0, 1.2], gap="small", vertical_alignment="bottom")
+        with c5_1:
+            picked_c5 = st.selectbox(
+                "Ảnh món ăn thực tế",
+                options=list(sample_map.keys()),
+                index=0,
+                key="ver_c5_dish",
+            )
+        with c5_2:
+            px_per_cm_sim = st.slider("Tỷ lệ thẻ (px/cm)", 18.0, 34.0, 26.0, 1.0, key="ver_c5_pxcm")
+        with c5_3:
+            card_ang_sim = st.slider("Góc xoay thẻ (°)", -18.0, 18.0, 8.0, 2.0, key="ver_c5_ang")
+        with c5_4:
+            up_c5 = st.file_uploader(
+                "Hoặc ảnh thật có thẻ ATM",
+                type=["jpg", "jpeg", "png"],
+                key="ver_c5_up",
+            )
+
+        darken_c5 = st.checkbox(
+            "Làm tối ảnh thẻ (kiểm thử lượt dự phòng CLAHE kênh L* khi dò thẻ thiếu sáng)",
+            value=False,
+            key="ver_c5_dark",
+        )
+
+        if up_c5 is not None:
+            raw_b = up_c5.getvalue()
+            ih = hashlib.md5(raw_b).hexdigest()
+            bgr_in = load_image(ih, raw_b)
+            use_raw_card = True
+        else:
+            ih, bgr_in = _load_sample_bgr(picked_c5)
+            use_raw_card = False
+
+        if bgr_in is not None and ih is not None:
+            c5_params = json.dumps({
+                "true_px_per_cm": float(px_per_cm_sim),
+                "card_angle_deg": float(card_ang_sim),
+                "darken_card": bool(darken_c5),
+                "use_uploaded_as_is": use_raw_card,
+            }, sort_keys=True)
+            with st.spinner("Đang dò thẻ chuẩn ISO ID-1 và tính tích phân độ nổi 3D…"):
+                res5 = run_cached_verify_case("calib", ih, c5_params, bgr_in)
+
+            ci = res5["card_info"]
+            r2d = res5["row_2d"]
+            r3d = res5["row_3d"]
+            err_txt = f"Sai số {res5['scale_error_pct']:.2f}%" if res5["scale_error_pct"] is not None else "Ảnh tải lên trực tiếp"
+            cm_str = f"{ci['cm_per_px']:.5f} cm/px" if ci.get("found") else "Không thấy thẻ"
+            true_str = f"Chuẩn: {res5['true_cm_per_px']:.5f} cm/px" if res5["true_cm_per_px"] > 0 else "Chưa biết tỷ lệ thật"
+
+            w2d_s = f"{r2d['weight_g']:.0f} g / {r2d['calories']:.0f} kcal" if r2d else "—"
+            w3d_s = f"{r3d['weight_g']:.0f} g / {r3d['calories']:.0f} kcal" if r3d else "—"
+            r3d_sub = (
+                f"Góc nghiêng {r3d['tilt_angle_deg']:.1f}° • Độ nổi TB {r3d['mean_relief']:.2f}"
+                if r3d
+                else "Không phát hiện món ăn"
+            )
+
+            render_html(f"""
+            <div class="bento-kpi-grid">
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Dò thẻ ISO/IEC 7810 ID-1</div>
+                    <div class="bk-value" style="font-size:1.15rem;color:#047857;">{'Phát hiện' if ci.get('found') else 'Chưa thấy'}</div>
+                    <div class="bk-sub">{html_lib.escape(err_txt)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Tỷ lệ không gian đo được</div>
+                    <div class="bk-value" style="font-size:1.15rem;">{html_lib.escape(cm_str)}</div>
+                    <div class="bk-sub">{html_lib.escape(true_str)}</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Trước (2D tĩnh, không thẻ/độ nổi)</div>
+                    <div class="bk-value" style="font-size:1.12rem;">{html_lib.escape(w2d_s)}</div>
+                    <div class="bk-sub">Khẩu phần cố định trung bình</div>
+                </div>
+                <div class="bento-kpi-card">
+                    <div class="bk-label">Sau (Thẻ chuẩn + cos θ + 3D Z)</div>
+                    <div class="bk-value" style="font-size:1.12rem;color:#B91C1C;">{html_lib.escape(w3d_s)}</div>
+                    <div class="bk-sub">{html_lib.escape(r3d_sub)}</div>
+                </div>
+            </div>
+            """)
+
+            i5_1, i5_2, i5_3, i5_4 = st.columns(4, gap="small")
+            with i5_1:
+                st.image(res5["scene_rgb"], caption="1. Ảnh có thẻ chuẩn ISO ID-1", alt="Ảnh món ăn đặt cạnh thẻ chuẩn ISO ID-1", width="stretch")
+            with i5_2:
+                st.image(res5["edges_rgb"], caption="2. Dò biên Canny (Auto-Median)", alt="Bản đồ biên Canny phục vụ tìm đa giác thẻ 4 đỉnh", width="stretch")
+            with i5_3:
+                st.image(res5["overlay_rgb"], caption="3. Khớp đa giác thẻ và phân vùng", alt="Ảnh khớp tứ giác thẻ chuẩn và phân vùng món ăn", width="stretch")
+            with i5_4:
+                st.image(res5["depth_rgb"], caption="4. Bản đồ độ nổi bề mặt 3D Z(x,y)", alt="Bản đồ nhiệt độ nổi bề mặt đơn mục", width="stretch")
+
+
+# ══════════════════════════════════════════════════════════════
+# VIEW 4: GỢI Ý THỰC ĐƠN
 # ══════════════════════════════════════════════════════════════
 elif active_nav == NAV_MENU:
     saved_bytes = st.session_state.get("active_image_bytes")
@@ -1805,7 +2681,12 @@ else:
                 fig_train.update_xaxes(title_text="Epoch", gridcolor="#F1F5F9", dtick=2)
                 fig_train.update_yaxes(title_text="Accuracy (%)", range=[75, 96], dtick=5, gridcolor="#F1F5F9", secondary_y=False)
                 fig_train.update_yaxes(title_text="Val Loss", range=[0.20, 0.80], dtick=0.15, tickformat=".2f", showgrid=False, secondary_y=True)
-                st.plotly_chart(fig_train, width="stretch", config={"displayModeBar": False})
+                st.plotly_chart(
+                    fig_train,
+                    width="stretch",
+                    config={"displayModeBar": False},
+                    alt="Đồ thị hội tụ độ chính xác Top-1 và hàm mất mát qua 15 epoch huấn luyện",
+                )
             elif results_png.exists():
                 st.image(str(results_png), alt="Đồ thị hội tụ huấn luyện", width="stretch")
 
@@ -1872,7 +2753,12 @@ else:
                     ),
                     font=dict(family=FONT_STACK_INTER, color="#0F172A"),
                 )
-                st.plotly_chart(fig_dist, width="stretch", config={"displayModeBar": False})
+                st.plotly_chart(
+                    fig_dist,
+                    width="stretch",
+                    config={"displayModeBar": False},
+                    alt="Biểu đồ phân bố số lượng ảnh tập huấn luyện và tập kiểm thử của 10 món ăn",
+                )
 
     if results_png.exists() or cm_norm_png.exists():
         with st.expander("Ma trận nhầm lẫn & đồ thị gốc (.png)", expanded=False):
@@ -1895,38 +2781,42 @@ else:
             gt_w = round(float(info_r["unit_mass_g"]) * float(r["units"]), 1)
             mae_seed_rows.append({
                 "Món ăn": str(r["name_vi"]),
+                "Dự đoán AI": str(r["name_vi"]),
+                "Tin cậy (%)": float(r["confidence"]),
                 "IoU Mask": float(r.get("postprocess_iou", 1.0)),
                 "Thể tích (cm³)": float(r["volume_cm3"]),
                 "AI ước lượng (g)": float(r["weight_g"]),
                 "Cân thực tế (g)": gt_w,
                 "kcal/100g": float(r["kcal_100g"]),
             })
-    else:
-        mae_seed_rows = [
-            {"Món ăn": "Phở",        "IoU Mask": 0.942, "Thể tích (cm³)": 438.0, "AI ước lượng (g)": 438.0, "Cân thực tế (g)": 450.0, "kcal/100g": 86.0},
-            {"Món ăn": "Cơm tấm",    "IoU Mask": 0.915, "Thể tích (cm³)": 482.2, "AI ước lượng (g)": 434.0, "Cân thực tế (g)": 450.0, "kcal/100g": 166.0},
-            {"Món ăn": "Bún bò Huế", "IoU Mask": 0.938, "Thể tích (cm³)": 512.0, "AI ước lượng (g)": 512.0, "Cân thực tế (g)": 500.0, "kcal/100g": 97.0},
-            {"Món ăn": "Bánh mì",    "IoU Mask": 1.000, "Thể tích (cm³)": 348.0, "AI ước lượng (g)": 174.0, "Cân thực tế (g)": 180.0, "kcal/100g": 237.0},
-            {"Món ăn": "Gỏi cuốn",   "IoU Mask": 1.000, "Thể tích (cm³)": 75.6,  "AI ước lượng (g)": 68.0,  "Cân thực tế (g)": 70.0,  "kcal/100g": 115.0},
-        ]
+    elif sample_map:
+        sample_sig = "|".join(f"{k}:{v['path']}" for k, v in sample_map.items())
+        with st.spinner("Đang chạy kiểm định thực tế trên 10 ảnh mẫu…"):
+            mae_seed_rows = run_cached_real_10_audit(sample_sig, sample_map)
 
-    edited_mae_df = st.data_editor(
-        pd.DataFrame(mae_seed_rows),
-        key="mae_eval_editor",
-        hide_index=True,
-        width="stretch",
-        num_rows="fixed",
-        column_config={
-            "Món ăn": st.column_config.TextColumn("Món ăn", disabled=True),
-            "IoU Mask": st.column_config.NumberColumn("IoU Mask", disabled=True, format="%.3f"),
-            "Thể tích (cm³)": st.column_config.NumberColumn("Thể tích (cm³)", disabled=True, format="%.1f"),
-            "AI ước lượng (g)": st.column_config.NumberColumn("AI ước lượng (g)", disabled=True, format="%.1f"),
-            "Cân thực tế (g)": st.column_config.NumberColumn(
-                "Cân thực tế (g)", min_value=1.0, max_value=3000.0, step=5.0, format="%.1f"
-            ),
-            "kcal/100g": st.column_config.NumberColumn("kcal/100g", disabled=True, format="%.0f"),
-        },
-    )
+    if mae_seed_rows:
+        edited_mae_df = st.data_editor(
+            pd.DataFrame(mae_seed_rows),
+            key="mae_eval_editor",
+            hide_index=True,
+            width="stretch",
+            num_rows="fixed",
+            alt="Bảng kiểm định sai số khối lượng, IoU và năng lượng trên ảnh thực tế",
+            column_config={
+                "Món ăn": st.column_config.TextColumn("Món ăn", disabled=True),
+                "Dự đoán AI": st.column_config.TextColumn("Dự đoán AI", disabled=True),
+                "Tin cậy (%)": st.column_config.NumberColumn("Tin cậy (%)", disabled=True, format="%.1f"),
+                "IoU Mask": st.column_config.NumberColumn("IoU Mask", disabled=True, format="%.3f"),
+                "Thể tích (cm³)": st.column_config.NumberColumn("Thể tích (cm³)", disabled=True, format="%.1f"),
+                "AI ước lượng (g)": st.column_config.NumberColumn("AI ước lượng (g)", disabled=True, format="%.1f"),
+                "Cân thực tế (g)": st.column_config.NumberColumn(
+                    "Cân thực tế (g)", min_value=1.0, max_value=3000.0, step=5.0, format="%.1f"
+                ),
+                "kcal/100g": st.column_config.NumberColumn("kcal/100g", disabled=True, format="%.0f"),
+            },
+        )
+    else:
+        edited_mae_df = pd.DataFrame(columns=["Món ăn", "IoU Mask", "AI ước lượng (g)", "Cân thực tế (g)", "kcal/100g"])
 
     est_w_arr = np.asarray(edited_mae_df["AI ước lượng (g)"], dtype=float)
     true_w_arr = np.asarray(edited_mae_df["Cân thực tế (g)"], dtype=float)
@@ -1989,6 +2879,7 @@ else:
             width="stretch",
             hide_index=True,
             height=365,
+            alt="Bảng dữ liệu dinh dưỡng chuẩn của 10 món ăn Việt Nam",
         )
     with rep_c2:
         with st.container(border=True):
@@ -2021,7 +2912,12 @@ else:
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0, font=dict(size=11, family=FONT_STACK_INTER)),
                 font=dict(family=FONT_STACK_INTER, color="#0F172A"),
             )
-            st.plotly_chart(fig_db, width="stretch", config={"displayModeBar": False})
+            st.plotly_chart(
+                fig_db,
+                width="stretch",
+                config={"displayModeBar": False},
+                alt="Biểu đồ so sánh Đạm, Đường bột và Chất béo trên 100g của 10 món ăn",
+            )
 
 
 render_html("""
