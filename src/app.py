@@ -167,7 +167,7 @@ def discover_sample_images() -> dict[str, dict[str, str]]:
         ("Com tam", "Cơm tấm", "~747 kcal"),
         ("Bun bo Hue", "Bún bò Huế", "~485 kcal"),
         ("Banh mi", "Bánh mì", "~427 kcal"),
-        ("Goi cuon", "Gỏi cuốn", "~81 kcal"),
+        ("Goi cuon", "Gỏi cuốn", "~80 kcal"),
         ("Bun rieu", "Bún riêu", "~427 kcal"),
         ("Banh cuon", "Bánh cuốn", "~302 kcal"),
         ("Banh xeo", "Bánh xèo", "~318 kcal"),
@@ -270,11 +270,38 @@ def run_inference(
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
-def run_cached_cv_studio(img_hash: str, params_json: str, _image_bytes: bytes) -> dict[str, Any]:
+def run_cached_cv_studio(
+    img_hash: str,
+    params_json: str,
+    conf: float,
+    context_w: float,
+    group_dishes: bool,
+    scene_mode: str,
+    apply_clahe: bool,
+    _image_bytes: bytes,
+) -> dict[str, Any]:
     seg_m, _, cal_m, _, _ = load_pipeline()
     bgr = load_image(img_hash, _image_bytes)
     params_dict = json.loads(params_json)
-    return run_cv_studio_pipeline(bgr, params_dict, seg_m, cal_m)
+    precomputed_dl = None
+    if not params_dict.get("warp_points"):
+        raw_dets, timing_dl = run_inference(
+            img_hash,
+            conf,
+            context_w,
+            group_dishes,
+            scene_mode,
+            apply_clahe,
+            _image_bytes,
+        )
+        resolved_sc = timing_dl.get("resolved_scene_mode", "single")
+        dets_dl = (
+            merge_plate_fragments(raw_dets, cal_m, bgr.shape)
+            if (group_dishes and raw_dets and resolved_sc == "single")
+            else list(raw_dets)
+        )
+        precomputed_dl = (dets_dl, timing_dl)
+    return run_cv_studio_pipeline(bgr, params_dict, seg_m, cal_m, precomputed_dl=precomputed_dl)
 
 
 try:
@@ -922,6 +949,13 @@ if active_nav == NAV_VISION:
                             t_c3.metric("Góc nghiêng Elip", f"{f0.get('tilt_angle_deg', 0):.1f}°")
                             t_c4.metric("IoU hậu kỳ Mask", f"{f0.get('postprocess_iou', 1.0):.3f}")
 
+                        st.caption(
+                            f"Phân rã độ trễ CPU — Tiền xử lý: {timing_info.get('preprocess_ms', 0):.1f} ms • "
+                            f"Phân vùng kép: {timing_info.get('seg_ms', 0):.1f} ms • "
+                            f"Phân loại: {timing_info.get('cls_ms', 0):.1f} ms • "
+                            f"Hậu kỳ & Elip: {timing_info.get('post_ms', 0):.1f} ms"
+                        )
+
                         if active_results:
                             math_df = pd.DataFrame(active_results)
                             math_col_map = {
@@ -1015,8 +1049,8 @@ elif active_nav == NAV_STUDIO:
         cv_bytes = Path(sample_map[first_dish]["path"]).read_bytes()
         st.session_state["active_image_bytes"] = cv_bytes
 
-    # Thanh chọn nhanh món mẫu + Tải ảnh + Xuất JSON
-    bar_c1, bar_c2, bar_c3 = st.columns([3.9, 0.85, 0.85], gap="small", vertical_alignment="center")
+    # Thanh chọn nhanh 10 món mẫu + Tải ảnh + Xuất JSON
+    bar_c1, bar_c2, bar_c3 = st.columns([4.45, 0.72, 0.72], gap="small", vertical_alignment="center")
     with bar_c1:
         if sample_map:
             all_sample_dishes = list(sample_map.keys())
@@ -1090,7 +1124,7 @@ elif active_nav == NAV_STUDIO:
                         roi_box = [rx1 / 100.0, ry1 / 100.0, rx2 / 100.0, ry2 / 100.0]
 
             with st.expander("Tiền xử lý & Cải thiện ảnh", expanded=False):
-                p_wb = st.checkbox("Cân bằng trắng (Gray World)", value=True, key="cvs_wb")
+                p_wb = st.checkbox("Cân bằng trắng (Gray World)", value=False, key="cvs_wb")
                 p_cl = st.checkbox("Cân bằng cục bộ CLAHE (LAB L*)", value=True, key="cvs_clahe")
                 p_clip = st.slider("CLAHE Clip Limit", 0.5, 6.0, 2.0, 0.5, key="cvs_clip")
                 p_gamma = st.slider("Hiệu chỉnh Gamma", 0.50, 1.80, 1.00, 0.05, key="cvs_gamma")
@@ -1102,14 +1136,15 @@ elif active_nav == NAV_STUDIO:
                 }
                 dn_lbl = st.selectbox("Bộ lọc khử nhiễu", list(denoise_map.keys()), index=0, key="cvs_dn")
                 p_dn_k = st.slider("Nhân lọc Kernel (px)", 3, 13, 5, 2, key="cvs_dn_k")
-                p_sharp = st.slider("Unsharp Mask", 0.0, 1.5, 0.35, 0.05, key="cvs_sharp")
+                p_sharp = st.slider("Unsharp Mask", 0.0, 1.5, 0.0, 0.05, key="cvs_sharp")
 
             with st.expander("Biên Canny, Hiệu chuẩn & Homography", expanded=False):
+                auto_canny = st.checkbox("Auto-Median Canny (theo trung vị độ sáng)", value=True, key="cvs_acanny")
                 cn_c1, cn_c2 = st.columns(2)
                 with cn_c1:
-                    canny_low = st.slider("Canny Low", 15, 150, 55, 5, key="cvs_clow")
+                    canny_low = st.slider("Canny Low", 15, 150, 55, 5, disabled=auto_canny, key="cvs_clow")
                 with cn_c2:
-                    canny_high = st.slider("Canny High", 60, 240, 150, 5, key="cvs_chigh")
+                    canny_high = st.slider("Canny High", 60, 240, 150, 5, disabled=auto_canny, key="cvs_chigh")
 
                 dish_choices = {"Tự động (YOLOv8-Cls)": "auto"}
                 for k_d, r_d in calorie_calc.db.items():
@@ -1117,9 +1152,9 @@ elif active_nav == NAV_STUDIO:
                 dish_sel_lbl = st.selectbox("Món chuẩn mật độ", list(dish_choices.keys()), index=0, key="cvs_dish")
                 cv_dish_key = dish_choices[dish_sel_lbl]
 
-                cv_diam = st.slider("Đường kính bát/đĩa Ø (cm)", 10.0, 30.0, 20.0, 0.5, key="cvs_diam")
+                cv_diam = st.slider("Đường kính bát/đĩa Ø (cm, 0 = Tự động)", 0.0, 30.0, 0.0, 0.5, key="cvs_diam")
                 cv_ruler_cm = st.number_input("Chiều dài vật chuẩn thước đo (cm)", 1.0, 30.0, 8.56, 0.1, format="%.2f", key="cvs_rcm")
-                cv_depth_f = st.slider("Hệ số độ sâu", 0.5, 1.7, 1.0, 0.1, key="cvs_depth")
+                cv_depth_f = st.slider("Hệ số độ sâu (1.0 = Tự động)", 0.5, 1.7, 1.0, 0.1, key="cvs_depth")
 
                 warp_points: list[list[float]] | None = None
                 use_warp = st.checkbox("Chỉnh phối cảnh Homography 4 điểm", value=False, key="cvs_warp")
@@ -1162,6 +1197,7 @@ elif active_nav == NAV_STUDIO:
                 "keep_largest": keep_largest,
             },
             "geometry": {
+                "auto_canny": auto_canny,
                 "canny_low": canny_low,
                 "canny_high": canny_high,
                 "dish_diameter_cm": cv_diam,
@@ -1174,7 +1210,16 @@ elif active_nav == NAV_STUDIO:
         img_hash_cv = hashlib.md5(cv_bytes).hexdigest()
         params_json_str = json.dumps(cv_params, sort_keys=True)
         with st.spinner("Đang chạy pipeline xử lý ảnh 6 giai đoạn…"):
-            studio_out = run_cached_cv_studio(img_hash_cv, params_json_str, cv_bytes)
+            studio_out = run_cached_cv_studio(
+                img_hash_cv,
+                params_json_str,
+                conf_thresh,
+                context_w,
+                merge_plates,
+                selected_scene_mode,
+                use_clahe,
+                cv_bytes,
+            )
 
         rep = studio_out["report"]
         views_b64 = studio_out["views"]
@@ -1195,7 +1240,8 @@ elif active_nav == NAV_STUDIO:
         q_cv = s6["quant_cv"]
 
         with stage_col:
-            cm_px_str = f"{cal_m['cm_per_px']:.4f} cm/px" if cal_m["cm_per_px"] > 0 else f"Ø {cv_diam:g} cm"
+            eff_lpx = cal_m["cm_per_px"] if cal_m["cm_per_px"] > 0 else q_cv.get("L_ppx", 0.0)
+            cm_px_str = f"{eff_lpx:.4f} cm/px" if eff_lpx > 0 else "Tự động"
             render_html(f"""
             <div class="bento-kpi-grid" style="margin-top:0;margin-bottom:0.7rem;">
                 <div class="bento-kpi-card">
@@ -1355,7 +1401,7 @@ elif active_nav == NAV_STUDIO:
                         <tbody>
                             <tr><td style="font-weight:600;">Mật độ điểm biên Canny ({s3['canny_low']}/{s3['canny_high']})</td><td>{s3['edge_density_pct']}%</td></tr>
                             <tr><td style="font-weight:600;">Dò miệng bát/đĩa Hough Circle</td><td>{html_lib.escape(hough_txt)}</td></tr>
-                            <tr><td style="font-weight:600;">Dò thẻ chuẩn ISO ID-1 (8.56 × 5.40 cm)</td><td>{html_lib.escape(card_txt)}</td></tr>
+                            <tr><td style="font-weight:600;">Dò thẻ chuẩn ISO ID-1 (8.56 × 5.398 cm)</td><td>{html_lib.escape(card_txt)}</td></tr>
                             <tr><td style="font-weight:600;">Nguồn hiệu chuẩn không gian</td><td>{html_lib.escape(cal_m['source'])}</td></tr>
                         </tbody>
                     </table>
@@ -1496,6 +1542,7 @@ elif active_nav == NAV_STUDIO:
                         <tbody>
                             <tr><td style="font-weight:600;">Thời gian thực thi</td><td>{s4['elapsed_ms']:.1f} ms</td><td>{s6['dl_elapsed_ms']:.1f} ms</td></tr>
                             <tr><td style="font-weight:600;">Số điểm ảnh mặt nạ</td><td>{cmp_m['cv_pixels']:,} px</td><td>{cmp_m['dl_pixels']:,} px</td></tr>
+                            <tr><td style="font-weight:600;">Góc nghiêng Elip (θ) / Độ nổi Z̄</td><td>{q_cv['tilt_angle_deg']:.1f}° / {q_cv['mean_relief']:.3f}</td><td>{q_dl['tilt_angle_deg']:.1f}° / {q_dl['mean_relief']:.3f}</td></tr>
                             <tr><td style="font-weight:600;">Diện tích thực tế (S)</td><td>{q_cv['surface_area_cm2']:.1f} cm²</td><td>{q_dl['surface_area_cm2']:.1f} cm²</td></tr>
                             <tr><td style="font-weight:600;">Thể tích 3D ước tính (V)</td><td>{q_cv['volume_cm3']:.1f} cm³</td><td>{q_dl['volume_cm3']:.1f} cm³</td></tr>
                             <tr><td style="font-weight:600;">Khối lượng (W = V × ρ)</td><td>{q_cv['weight_g']:.1f} g</td><td>{q_dl['weight_g']:.1f} g</td></tr>
@@ -1694,7 +1741,7 @@ elif active_nav == NAV_MENU:
 
 
 # ══════════════════════════════════════════════════════════════
-# VIEW 3: MÔ HÌNH & ĐÁNH GIÁ
+# VIEW 4: MÔ HÌNH & ĐÁNH GIÁ
 # ══════════════════════════════════════════════════════════════
 else:
     saved_bytes = st.session_state.get("active_image_bytes")
@@ -1709,8 +1756,10 @@ else:
     if not outputs_dir.exists():
         outputs_dir = Path.cwd() / "outputs"
 
-    seg_size_mb = round(Path(seg_model_file).stat().st_size / (1024 * 1024), 1)
-    cls_size_mb = round(Path(cls_model_file).stat().st_size / (1024 * 1024), 1)
+    core_size_mb = (
+        Path(seg_model_file).stat().st_size + Path(cls_model_file).stat().st_size
+    ) / (1024 * 1024)
+    core_size_str = f"{core_size_mb:.2f}".replace(".", ",")
 
     render_html(f"""
     <div class="bento-kpi-grid">
@@ -1722,17 +1771,17 @@ else:
         <div class="bento-kpi-card">
             <div class="bk-label">Độ chính xác Top-1</div>
             <div class="bk-value">93,17%</div>
-            <div class="bk-sub">10 lớp món ăn</div>
+            <div class="bk-sub">Macro F1: 93,53%</div>
         </div>
         <div class="bento-kpi-card">
             <div class="bk-label">Độ chính xác Top-5</div>
             <div class="bk-value">99,85%</div>
-            <div class="bk-sub">Tập kiểm thử</div>
+            <div class="bk-sub">Tập kiểm thử (n = 2.019)</div>
         </div>
         <div class="bento-kpi-card">
-            <div class="bk-label">Dung lượng mô hình</div>
-            <div class="bk-value">{seg_size_mb + cls_size_mb:.1f} MB</div>
-            <div class="bk-sub">YOLOv8-Seg + YOLOv8-Cls</div>
+            <div class="bk-label">Dung lượng mô hình lõi</div>
+            <div class="bk-value">{core_size_str} MB</div>
+            <div class="bk-sub">YOLOv8s-Seg + YOLOv8s-Cls</div>
         </div>
     </div>
     """)
@@ -1886,10 +1935,23 @@ else:
                 if results_png.exists():
                     st.image(load_padded_chart_image(str(results_png)), caption="Đồ thị hội tụ gốc", alt="Đồ thị hội tụ huấn luyện gốc", width="stretch")
 
-    render_html('<div class="section-bar"><span class="sb-heading">Kiểm định sai số (MAE / IoU)</span></div>')
+    mae_hdr1, mae_hdr2 = st.columns([1.4, 1.0], vertical_alignment="center")
+    with mae_hdr1:
+        render_html('<div class="section-bar" style="margin-top:0.4rem;"><span class="sb-heading">Kiểm định sai số (MAE / IoU)</span></div>')
+    with mae_hdr2:
+        mae_mode_opts = ["Ảnh đang phân tích", "10 ảnh mẫu (Bảng 3.12)"] if active_results else ["10 ảnh mẫu (Bảng 3.12)"]
+        mae_mode = st.segmented_control(
+            "Nguồn kiểm định",
+            options=mae_mode_opts,
+            default=mae_mode_opts[0],
+            required=True,
+            width="stretch",
+            label_visibility="collapsed",
+            key="mae_source_mode",
+        ) or mae_mode_opts[0]
 
     mae_seed_rows: list[dict[str, Any]] = []
-    if active_results:
+    if mae_mode == "Ảnh đang phân tích" and active_results:
         for r in active_results:
             info_r = calorie_calc.get_info(r["class_name"])
             gt_w = round(float(info_r["unit_mass_g"]) * float(r["units"]), 1)
@@ -1902,17 +1964,23 @@ else:
                 "kcal/100g": float(r["kcal_100g"]),
             })
     else:
+        # Số liệu chuẩn 10 ảnh đại diện khớp Bảng 3.12 Báo cáo (IoU TB 0,989; MAE 50,9 g; 77,0 kcal)
         mae_seed_rows = [
-            {"Món ăn": "Phở",        "IoU Mask": 0.942, "Thể tích (cm³)": 438.0, "AI ước lượng (g)": 438.0, "Cân thực tế (g)": 450.0, "kcal/100g": 86.0},
-            {"Món ăn": "Cơm tấm",    "IoU Mask": 0.915, "Thể tích (cm³)": 482.2, "AI ước lượng (g)": 434.0, "Cân thực tế (g)": 450.0, "kcal/100g": 166.0},
-            {"Món ăn": "Bún bò Huế", "IoU Mask": 0.938, "Thể tích (cm³)": 512.0, "AI ước lượng (g)": 512.0, "Cân thực tế (g)": 500.0, "kcal/100g": 97.0},
-            {"Món ăn": "Bánh mì",    "IoU Mask": 1.000, "Thể tích (cm³)": 348.0, "AI ước lượng (g)": 174.0, "Cân thực tế (g)": 180.0, "kcal/100g": 237.0},
-            {"Món ăn": "Gỏi cuốn",   "IoU Mask": 1.000, "Thể tích (cm³)": 75.6,  "AI ước lượng (g)": 68.0,  "Cân thực tế (g)": 70.0,  "kcal/100g": 115.0},
+            {"Món ăn": "Bánh bèo",   "IoU Mask": 1.0000, "Thể tích (cm³)": 28.2,  "AI ước lượng (g)": 25.3,  "Cân thực tế (g)": 30.0,  "kcal/100g": 131.0},
+            {"Món ăn": "Bánh cuốn",  "IoU Mask": 0.9977, "Thể tích (cm³)": 82.7,  "AI ước lượng (g)": 74.4,  "Cân thực tế (g)": 200.0, "kcal/100g": 151.0},
+            {"Món ăn": "Bánh mì",    "IoU Mask": 0.9406, "Thể tích (cm³)": 191.0, "AI ước lượng (g)": 171.9, "Cân thực tế (g)": 180.0, "kcal/100g": 237.0},
+            {"Món ăn": "Bánh xèo",   "IoU Mask": 1.0000, "Thể tích (cm³)": 216.0, "AI ước lượng (g)": 151.2, "Cân thực tế (g)": 150.0, "kcal/100g": 212.0},
+            {"Món ăn": "Bún bò Huế", "IoU Mask": 0.9997, "Thể tích (cm³)": 496.4, "AI ước lượng (g)": 496.4, "Cân thực tế (g)": 500.0, "kcal/100g": 97.0},
+            {"Món ăn": "Bún riêu",   "IoU Mask": 0.9983, "Thể tích (cm³)": 340.8, "AI ước lượng (g)": 340.8, "Cân thực tế (g)": 480.0, "kcal/100g": 89.0},
+            {"Món ăn": "Cơm tấm",    "IoU Mask": 0.9586, "Thể tích (cm³)": 433.0, "AI ước lượng (g)": 389.7, "Cân thực tế (g)": 450.0, "kcal/100g": 166.0},
+            {"Món ăn": "Gỏi cuốn",   "IoU Mask": 1.0000, "Thể tích (cm³)": 42.8,  "AI ước lượng (g)": 38.5,  "Cân thực tế (g)": 70.0,  "kcal/100g": 115.0},
+            {"Món ăn": "Phở",        "IoU Mask": 0.9942, "Thể tích (cm³)": 537.2, "AI ước lượng (g)": 537.2, "Cân thực tế (g)": 450.0, "kcal/100g": 86.0},
+            {"Món ăn": "Xôi xéo",    "IoU Mask": 1.0000, "Thể tích (cm³)": 179.0, "AI ước lượng (g)": 152.2, "Cân thực tế (g)": 200.0, "kcal/100g": 194.0},
         ]
 
     edited_mae_df = st.data_editor(
         pd.DataFrame(mae_seed_rows),
-        key="mae_eval_editor",
+        key=f"mae_eval_editor_{mae_mode}",
         hide_index=True,
         width="stretch",
         num_rows="fixed",

@@ -8,84 +8,87 @@ from typing import Any
 import cv2
 import numpy as np
 
+from volume import VolumeEstimator
+
 IDEAL_CIRCLE_GB = 4.0 / np.pi
+_SHARED_VOLUME_ESTIMATOR = VolumeEstimator()
 
 
 def estimate_volume_and_nutrition(
     mask: np.ndarray,
     dish_info: dict[str, Any],
     cm_per_px: float = 0.0,
-    dish_diameter_cm: float = 19.0,
+    dish_diameter_cm: float = 20.0,
     depth_factor: float = 1.0,
+    depth_map: np.ndarray | None = None,
+    box: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Any]:
-    m_u8 = (mask > 0).astype(np.uint8)
-    cnts, _ = cv2.findContours(m_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    cnt_area = float(sum(cv2.contourArea(c) for c in cnts)) if cnts else 0.0
+    """
+    Dùng chung VolumeEstimator của luồng AI chính (Báo cáo Mục 2.7.2–2.7.3:
+    bản đồ độ nổi 3 tín hiệu Z(x,y), bù góc nghiêng Elip θ, mode area/count và chặn an toàn [0.35W₀, 2.50W₀])
+    để số liệu Tab Xử lý ảnh đồng bộ 100% với Tab Nhận diện & Tính Calo.
+    """
+    m_u8 = (np.asarray(mask) > 0).astype(np.uint8)
+    if m_u8.sum() == 0:
+        return {
+            "dish_key": dish_info["key"],
+            "dish_name_vi": dish_info["name_vi"],
+            "cnt_area_px": 0.0,
+            "bbox_area_px": 0.0,
+            "area_ratio": 0.0,
+            "g_b": round(IDEAL_CIRCLE_GB, 4),
+            "shape_mod": 1.0,
+            "tilt_angle_deg": 0.0,
+            "mean_relief": 0.72,
+            "L_ppx": 0.0,
+            "L_ppy": 0.0,
+            "effective_height_cm": 0.0,
+            "surface_area_cm2": 0.0,
+            "volume_cm3": 0.0,
+            "weight_g": 0.0,
+            "calories_kcal": 0.0,
+            "protein_g": 0.0,
+            "carbs_g": 0.0,
+            "fat_g": 0.0,
+            "clamped": False,
+            "calib_mode": "Không có mặt nạ",
+        }
 
-    ys, xs = np.where(m_u8 > 0)
-    if len(xs) > 0:
-        bbox_x = float(max(1, int(xs.max()) - int(xs.min()) + 1))
-        bbox_y = float(max(1, int(ys.max()) - int(ys.min()) + 1))
-    else:
-        bbox_x = bbox_y = 1.0
-    bbox_area = bbox_x * bbox_y
-    area_ratio = cnt_area / max(1.0, bbox_area)
-    aspect = max(bbox_x, bbox_y) / max(1.0, min(bbox_x, bbox_y))
-    g_b = aspect / max(1e-4, area_ratio)
-
-    unit_mass = float(dish_info["unit_mass_g"])
-    density = float(dish_info["density_g_cm3"]) or 1.0
-    base_h = float(dish_info["height_cm"]) * max(0.3, float(depth_factor))
-    shape_mod = float(np.clip(np.sqrt(IDEAL_CIRCLE_GB / max(0.25, g_b)), 0.78, 1.22))
-    h_eff = base_h * shape_mod
-
-    if cm_per_px and cm_per_px > 0:
-        L_ppx = L_ppy = float(cm_per_px)
-        calib_mode = "Hiệu chuẩn cm/px"
-    elif dish_diameter_cm and dish_diameter_cm > 0 and cnt_area > 0:
-        L_ppx = float(dish_diameter_cm) / bbox_x
-        L_ppy = float(dish_diameter_cm) / bbox_y
-        calib_mode = f"Ø đĩa {dish_diameter_cm:g} cm"
-    else:
-        std_area = (unit_mass / density) / max(0.3, h_eff)
-        eq_l = float(np.sqrt(std_area / max(1.0, cnt_area))) if cnt_area > 0 else 0.0
-        L_ppx = L_ppy = eq_l
-        calib_mode = "Khẩu phần chuẩn"
-
-    surface_area_cm2 = cnt_area * L_ppx * L_ppy
-    raw_volume = surface_area_cm2 * h_eff
-    raw_weight = raw_volume * density
-
-    lo, hi = unit_mass * 0.25, unit_mass * 2.8
-    if cnt_area > 0:
-        weight_g = float(np.clip(raw_weight, lo, hi))
-        clamped = not (lo <= raw_weight <= hi)
-    else:
-        weight_g = 0.0
-        clamped = False
-    volume_cm3 = weight_g / density
-
+    vol = _SHARED_VOLUME_ESTIMATOR.estimate(
+        m_u8,
+        dish_info,
+        cm_per_px=cm_per_px,
+        size_factor=1.0,
+        units=1.0,
+        dish_diameter_cm=dish_diameter_cm,
+        depth_factor=depth_factor,
+        box=box,
+        depth_map=depth_map,
+    )
+    weight_g = float(vol["weight_g"])
     factor = weight_g / 100.0
     return {
         "dish_key": dish_info["key"],
         "dish_name_vi": dish_info["name_vi"],
-        "cnt_area_px": round(cnt_area, 1),
-        "bbox_area_px": round(bbox_area, 1),
-        "area_ratio": round(area_ratio, 4),
-        "g_b": round(float(g_b), 4),
-        "shape_mod": round(shape_mod, 4),
-        "L_ppx": round(float(L_ppx), 5),
-        "L_ppy": round(float(L_ppy), 5),
-        "effective_height_cm": round(float(h_eff), 2),
-        "surface_area_cm2": round(float(surface_area_cm2), 2),
-        "volume_cm3": round(float(volume_cm3), 1),
-        "weight_g": round(float(weight_g), 1),
+        "cnt_area_px": round(float(vol["cnt_area"]), 1),
+        "bbox_area_px": round(float(vol["bbox_area"]), 1),
+        "area_ratio": round(float(vol["area_ratio"]), 4),
+        "g_b": round(float(vol["g_b"]), 4),
+        "shape_mod": round(float(vol["shape_mod"]), 4),
+        "tilt_angle_deg": round(float(vol["tilt_angle_deg"]), 1),
+        "mean_relief": round(float(vol["mean_relief"]), 3),
+        "L_ppx": round(float(vol["L_ppx"]), 5),
+        "L_ppy": round(float(vol["L_ppy"]), 5),
+        "effective_height_cm": round(float(vol["effective_height_cm"]), 2),
+        "surface_area_cm2": round(float(vol["surface_area_cm2"]), 2),
+        "volume_cm3": round(float(vol["volume_cm3"]), 1),
+        "weight_g": round(weight_g, 1),
         "calories_kcal": round(float(dish_info["kcal_100g"]) * factor, 1),
         "protein_g": round(float(dish_info["protein_100g"]) * factor, 1),
         "carbs_g": round(float(dish_info["carbs_100g"]) * factor, 1),
         "fat_g": round(float(dish_info["fat_100g"]) * factor, 1),
-        "clamped": clamped,
-        "calib_mode": calib_mode,
+        "clamped": bool(vol["clamped"]),
+        "calib_mode": str(vol["method"]),
     }
 
 
@@ -136,20 +139,26 @@ def build_dl_benchmark_from_segmenter(
     img_bgr: np.ndarray,
     segmenter: Any,
     calorie_calc: Any,
-    conf: float = 0.22,
+    conf: float = 0.20,
+    precomputed: tuple[list[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     h, w = img_bgr.shape[:2]
-    _, detections = segmenter.predict(
-        img_bgr,
-        conf_threshold=conf,
-        context_weight=0.35,
-        group_dishes=True,
-        scene_mode="auto",
-        apply_clahe=True,
-    )
-    elapsed_ms = float(segmenter.last_timing_ms.get("total_ms", 0.0))
+    if precomputed is not None:
+        detections, timing_info = precomputed
+        elapsed_ms = float(timing_info.get("total_ms", 0.0))
+    else:
+        _, detections = segmenter.predict(
+            img_bgr,
+            conf_threshold=conf,
+            context_weight=0.35,
+            group_dishes=True,
+            scene_mode="auto",
+            apply_clahe=True,
+        )
+        elapsed_ms = float(segmenter.last_timing_ms.get("total_ms", 0.0))
 
     union_mask = np.zeros((h, w), dtype=np.uint8)
+    primary_box = None
     for d in detections:
         m = np.asarray(d["mask"])
         if m.shape[:2] != (h, w):
@@ -159,6 +168,7 @@ def build_dl_benchmark_from_segmenter(
     top3: list[dict[str, Any]] = []
     if detections:
         sorted_dets = sorted(detections, key=lambda x: -float(x.get("confidence", 0.0)))
+        primary_box = sorted_dets[0].get("box")
         for d in sorted_dets[:3]:
             info = calorie_calc.get_info(d["class_name"])
             top3.append({
@@ -171,13 +181,14 @@ def build_dl_benchmark_from_segmenter(
     fg = union_mask > 0
     if np.any(fg):
         overlay[fg] = (overlay[fg] * 0.55 + np.array([129, 185, 16]) * 0.45).astype(np.uint8)
-        cnts, _ = cv2.findContours(union_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cnts, _ = cv2.findContours(union_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         cv2.drawContours(overlay, cnts, -1, (255, 255, 255), 3, cv2.LINE_AA)
         cv2.drawContours(overlay, cnts, -1, (129, 185, 16), 2, cv2.LINE_AA)
 
     return {
         "available": True,
         "mask": union_mask,
+        "primary_box": primary_box,
         "overlay_bgr": overlay,
         "region_count": len(detections),
         "coverage_pct": round(float(union_mask.sum()) / float(max(1, h * w)) * 100.0, 2),

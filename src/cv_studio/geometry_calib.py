@@ -7,6 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from volume import detect_reference_card
+
 ATM_CARD_WIDTH_CM = 8.56
 ATM_CARD_HEIGHT_CM = 5.398
 ATM_ASPECT_RATIO = ATM_CARD_WIDTH_CM / ATM_CARD_HEIGHT_CM
@@ -64,9 +66,14 @@ def warp_perspective_4pt(
     }
 
 
-def compute_edges(img_bgr: np.ndarray, canny_low: int = 55, canny_high: int = 150) -> dict[str, Any]:
+def compute_edges(
+    img_bgr: np.ndarray,
+    canny_low: int = 55,
+    canny_high: int = 150,
+    auto_canny: bool = True,
+) -> dict[str, Any]:
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 1.0)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
 
     gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
@@ -74,8 +81,15 @@ def compute_edges(img_bgr: np.ndarray, canny_low: int = 55, canny_high: int = 15
     mag_u8 = np.clip(mag / (float(mag.max()) + 1e-6) * 255.0, 0, 255).astype(np.uint8)
     sobel_bgr = cv2.applyColorMap(mag_u8, cv2.COLORMAP_MAGMA)
 
-    low = int(np.clip(canny_low, 5, 250))
-    high = int(np.clip(max(canny_high, low + 10), 15, 255))
+    if auto_canny:
+        # Công thức Auto-Median Canny (Báo cáo Mục 2.4.2, Eq. 2.23)
+        med_val = float(np.median(blur))
+        low = int(max(25, int(0.66 * med_val)))
+        high = int(min(220, int(1.33 * med_val)))
+    else:
+        low = int(np.clip(canny_low, 5, 250))
+        high = int(np.clip(max(canny_high, low + 10), 15, 255))
+
     canny = cv2.Canny(blur, low, high)
     canny_vis = np.zeros_like(img_bgr)
     canny_vis[canny > 0] = (245, 215, 56)
@@ -88,10 +102,15 @@ def compute_edges(img_bgr: np.ndarray, canny_low: int = 55, canny_high: int = 15
         "edge_density_pct": round(edge_density, 2),
         "canny_low": low,
         "canny_high": high,
+        "auto_canny": auto_canny,
     }
 
 
-def detect_plate_and_card(img_bgr: np.ndarray, canny_mask: np.ndarray | None = None) -> dict[str, Any]:
+def detect_plate_and_card(
+    img_bgr: np.ndarray,
+    canny_mask: np.ndarray | None = None,
+    exclude_mask: np.ndarray | None = None,
+) -> dict[str, Any]:
     h, w = img_bgr.shape[:2]
     min_dim = min(h, w)
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
@@ -141,65 +160,22 @@ def detect_plate_and_card(img_bgr: np.ndarray, canny_mask: np.ndarray | None = N
             cv2.LINE_AA,
         )
 
-    edges = canny_mask if canny_mask is not None else cv2.Canny(blurred, 50, 150)
-    k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
-    closed_edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, k)
-
-    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
-    _, otsu_l = cv2.threshold(cv2.GaussianBlur(lab[:, :, 0], (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    _, otsu_b = cv2.threshold(cv2.GaussianBlur(lab[:, :, 2], (5, 5), 0), 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-
-    candidate_contours = []
-    for src_bin in (closed_edges, otsu_l, otsu_b):
-        c_list, _ = cv2.findContours(src_bin, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        candidate_contours.extend(c_list)
-
-    img_area = float(h * w)
+    # Dùng chung bộ dò thẻ chuẩn ISO/IEC 7810 ID-1 (Auto-Median Canny + approxPolyDP) của src/volume.py
+    card_raw = detect_reference_card(img_bgr, exclude_mask=exclude_mask)
     card_candidate = None
-    best_card_score = 999.0
-
-    for c in candidate_contours:
-        area = cv2.contourArea(c)
-        if area < img_area * 0.008 or area > img_area * 0.20:
-            continue
-        peri = cv2.arcLength(c, True)
-        approx = cv2.approxPolyDP(c, 0.03 * peri, True)
-        if not (4 <= len(approx) <= 8):
-            continue
-        rect = cv2.minAreaRect(c)
-        rw, rh = rect[1]
-        if rw < 24 or rh < 16:
-            continue
-        long_s, short_s = max(rw, rh), min(rw, rh)
-        ratio = long_s / max(1.0, short_s)
-        rect_fill = area / max(1.0, rw * rh)
-        if not (1.38 <= ratio <= 1.82 and rect_fill >= 0.84):
-            continue
-
-        cmask = np.zeros((h, w), dtype=np.uint8)
-        cv2.drawContours(cmask, [c], -1, 1, -1)
-        inner_std = float(gray[cmask > 0].std()) if np.any(cmask > 0) else 99.0
-        if inner_std > 32.0:
-            continue
-
-        score = abs(ratio - ATM_ASPECT_RATIO) + (1.0 - rect_fill) + (inner_std / 100.0)
-        if score < best_card_score:
-            best_card_score = score
-            box_pts = cv2.boxPoints(rect).astype(np.int32)
-            card_candidate = {
-                "width_px": round(float(long_s), 1),
-                "height_px": round(float(short_s), 1),
-                "aspect_ratio": round(float(ratio), 3),
-                "cm_per_px": round(ATM_CARD_WIDTH_CM / float(long_s), 5),
-                "box_pts": box_pts.tolist(),
-            }
-
-    if card_candidate is not None:
+    if card_raw.get("found"):
+        card_candidate = {
+            "width_px": float(card_raw["card_width_px"]),
+            "height_px": float(card_raw["card_height_px"]),
+            "aspect_ratio": float(card_raw["aspect_ratio"]),
+            "cm_per_px": round(float(card_raw["cm_per_px"]), 5),
+            "box_pts": card_raw["quad"],
+        }
         pts = np.array(card_candidate["box_pts"], dtype=np.int32)
         cv2.drawContours(vis, [pts], -1, (94, 197, 34), 3, cv2.LINE_AA)
         cv2.putText(
             vis,
-            f"ATM {card_candidate['width_px']:.0f}px ({card_candidate['cm_per_px']:.4f} cm/px)",
+            f"ISO ID-1 {card_candidate['width_px']:.0f}px ({card_candidate['cm_per_px']:.4f} cm/px)",
             (int(pts[0][0]), max(24, int(pts[0][1]) - 8)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
@@ -223,6 +199,7 @@ def compute_calibration_scale(
     hough_circle: dict[str, Any] | None = None,
     ref_card: dict[str, Any] | None = None,
     manual_cm_per_px: float = 0.0,
+    mask_span_px: float = 0.0,
 ) -> dict[str, Any]:
     h, w = img_shape[:2]
 
@@ -247,23 +224,31 @@ def compute_calibration_scale(
     if ref_card is not None and ref_card.get("cm_per_px", 0) > 0:
         return {
             "cm_per_px": float(ref_card["cm_per_px"]),
-            "source": f"Thẻ ATM ({ref_card['width_px']} px)",
+            "source": f"Thẻ chuẩn ISO ID-1 ({ref_card['width_px']} px)",
             "pixel_span": ref_card["width_px"],
         }
 
+    # Chỉ dùng đường kính Hough Circle khi khớp tỷ lệ với vùng món ăn thực tế (tránh vòng tròn nội bộ làm phình diện tích)
     if dish_diameter_cm > 0 and hough_circle is not None and hough_circle.get("diameter_px", 0) > 20:
-        cm_per_px = float(dish_diameter_cm) / float(hough_circle["diameter_px"])
-        return {
-            "cm_per_px": round(cm_per_px, 5),
-            "source": f"Hough Ø {dish_diameter_cm:g} cm / {hough_circle['diameter_px']} px",
-            "pixel_span": hough_circle["diameter_px"],
-        }
+        hough_d = float(hough_circle["diameter_px"])
+        hough_valid = True
+        if mask_span_px > 20.0:
+            hough_valid = (0.72 * mask_span_px <= hough_d <= 1.35 * mask_span_px)
+        if hough_valid:
+            cm_per_px = float(dish_diameter_cm) / hough_d
+            return {
+                "cm_per_px": round(cm_per_px, 5),
+                "source": f"Hough Ø {dish_diameter_cm:g} cm / {hough_circle['diameter_px']} px",
+                "pixel_span": hough_circle["diameter_px"],
+            }
 
     if dish_diameter_cm > 0:
+        # Đồng bộ quy đổi theo 2 trục hộp giới hạn (L_ppx, L_ppy) giống Mục 2.4.4 Báo cáo
+        est_px = round(mask_span_px, 1) if mask_span_px > 0 else None
         return {
             "cm_per_px": 0.0,
-            "source": f"BBox Ø {dish_diameter_cm:g} cm",
-            "pixel_span": None,
+            "source": f"Khớp Elip & Ø {dish_diameter_cm:g} cm" + (f" / {est_px:.0f} px" if est_px else ""),
+            "pixel_span": est_px,
         }
 
     return {

@@ -31,6 +31,21 @@ from .hybrid_compare import (
     compute_mask_comparison,
     estimate_volume_and_nutrition,
 )
+from volume import estimate_monocular_depth_map
+
+# Đồng bộ bảng hiệu chuẩn tự động theo Bảng 3.7 Báo cáo (src/app.py AUTO_DISH_CALIBRATION)
+AUTO_DISH_CALIB_STUDIO = {
+    "pho":        {"diameter_cm": 20.0, "depth_cm": 2.0},
+    "bun_bo_hue": {"diameter_cm": 20.0, "depth_cm": 2.2},
+    "bun_rieu":   {"diameter_cm": 19.5, "depth_cm": 2.1},
+    "com_tam":    {"diameter_cm": 22.0, "depth_cm": 1.2},
+    "banh_cuon":  {"diameter_cm": 21.0, "depth_cm": 0.8},
+    "xoi_xeo":    {"diameter_cm": 16.0, "depth_cm": 1.1},
+    "banh_mi":    {"diameter_cm": 18.0, "depth_cm": 3.0},
+    "goi_cuon":   {"diameter_cm": 16.0, "depth_cm": 2.5},
+    "banh_xeo":   {"diameter_cm": 22.0, "depth_cm": 1.8},
+    "banh_beo":   {"diameter_cm": 12.0, "depth_cm": 1.5},
+}
 
 
 def bgr_to_data_url(img_bgr: np.ndarray, quality: int = 82, max_side: int = 680) -> str:
@@ -50,9 +65,11 @@ def run_cv_studio_pipeline(
     params: dict[str, Any],
     segmenter: Any,
     calorie_calc: Any,
+    precomputed_dl: tuple[list[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    # Giữ nguyên kích thước tối đa 1280 px khớp Báo cáo Mục 2.2.2 & Tab Nhận diện
     h0, w0 = img_bgr.shape[:2]
-    scale0 = 880.0 / float(max(1, max(h0, w0)))
+    scale0 = 1280.0 / float(max(1, max(h0, w0)))
     working_bgr = (
         cv2.resize(img_bgr, (int(round(w0 * scale0)), int(round(h0 * scale0))), interpolation=cv2.INTER_AREA)
         if scale0 < 1.0
@@ -63,6 +80,7 @@ def run_cv_studio_pipeline(
     warp_pts = params.get("warp_points")
     if warp_pts and len(warp_pts) == 4:
         working_bgr, warp_info = warp_perspective_4pt(working_bgr, warp_pts)
+        precomputed_dl = None
 
     pre = run_preprocessing(working_bgr, params.get("preprocessing", {}))
     proc_bgr = pre["processed_bgr"]
@@ -72,8 +90,23 @@ def run_cv_studio_pipeline(
         proc_bgr,
         canny_low=int(geom_cfg.get("canny_low", 55)),
         canny_high=int(geom_cfg.get("canny_high", 150)),
+        auto_canny=bool(geom_cfg.get("auto_canny", True)),
     )
-    plate_card = detect_plate_and_card(proc_bgr, canny_mask=edges["canny_mask"])
+
+    dl_conf = float(params.get("dl_conf", 0.20))
+    dl_raw = build_dl_benchmark_from_segmenter(
+        working_bgr,
+        segmenter,
+        calorie_calc,
+        conf=dl_conf,
+        precomputed=precomputed_dl,
+    )
+
+    plate_card = detect_plate_and_card(
+        working_bgr,
+        canny_mask=edges["canny_mask"],
+        exclude_mask=dl_raw["mask"] if dl_raw["mask"].sum() > 0 else None,
+    )
 
     seg_cfg = params.get("segmentation", {})
     roi_norm = params.get("roi_box")
@@ -93,18 +126,6 @@ def run_cv_studio_pipeline(
     shape_feats = extract_shape_features(proc_bgr, cv_mask)
     texture_feats = extract_texture_features(proc_bgr, cv_mask)
 
-    calib = compute_calibration_scale(
-        working_bgr.shape[:2],
-        ruler_points_norm=params.get("ruler_points"),
-        ruler_known_cm=float(geom_cfg.get("ruler_known_cm", 8.56)),
-        dish_diameter_cm=float(geom_cfg.get("dish_diameter_cm", 20.0)),
-        hough_circle=plate_card["hough_circle"],
-        ref_card=plate_card["ref_card"],
-        manual_cm_per_px=float(geom_cfg.get("manual_cm_per_px", 0.0)),
-    )
-
-    dl_conf = float(params.get("dl_conf", 0.20))
-    dl_raw = build_dl_benchmark_from_segmenter(working_bgr, segmenter, calorie_calc, conf=dl_conf)
     comp = compute_mask_comparison(cv_mask, dl_raw["mask"], working_bgr)
 
     comparison = {
@@ -129,8 +150,42 @@ def run_cv_studio_pipeline(
         chosen_dish = calorie_calc.get_info("pho")
         dish_source = "Mặc định"
 
-    depth_factor = float(geom_cfg.get("depth_factor", 1.0))
-    dish_diameter_cm = float(geom_cfg.get("dish_diameter_cm", 20.0))
+    # Đồng bộ đường kính & độ sâu tự động theo Bảng 3.7 Báo cáo (khi slider để 0 / 1.0)
+    auto_spec = AUTO_DISH_CALIB_STUDIO.get(
+        chosen_dish["key"],
+        {"diameter_cm": 20.0, "depth_cm": float(chosen_dish.get("height_cm", 1.5))},
+    )
+    raw_diam = float(geom_cfg.get("dish_diameter_cm", 0.0))
+    raw_depth_f = float(geom_cfg.get("depth_factor", 1.0))
+    csv_h = max(0.2, float(chosen_dish.get("height_cm", 1.5)))
+
+    dish_diameter_cm = raw_diam if raw_diam > 0.0 else float(auto_spec["diameter_cm"])
+    depth_factor = raw_depth_f if abs(raw_depth_f - 1.0) > 1e-4 else (float(auto_spec["depth_cm"]) / csv_h)
+
+    # Tính độ rộng thực thể món ăn để kiểm chứng tính hợp lệ của Hough Circle
+    ref_mask_for_span = dl_raw["mask"] if dl_raw["mask"].sum() > 0 else cv_mask
+    ys_sp, xs_sp = np.where(ref_mask_for_span > 0)
+    mask_span_px = float(max(xs_sp.max() - xs_sp.min() + 1, ys_sp.max() - ys_sp.min() + 1)) if len(xs_sp) > 0 else 0.0
+
+    calib = compute_calibration_scale(
+        working_bgr.shape[:2],
+        ruler_points_norm=params.get("ruler_points"),
+        ruler_known_cm=float(geom_cfg.get("ruler_known_cm", 8.56)),
+        dish_diameter_cm=dish_diameter_cm,
+        hough_circle=plate_card["hough_circle"],
+        ref_card=plate_card["ref_card"],
+        manual_cm_per_px=float(geom_cfg.get("manual_cm_per_px", 0.0)),
+        mask_span_px=mask_span_px,
+    )
+
+    # Tính bản đồ độ nổi 3 tín hiệu Z(x,y) giống hệt Tab Nhận diện (Báo cáo Mục 2.7.2)
+    depth_cv, depth_cv_rgb = estimate_monocular_depth_map(
+        working_bgr, masks=[cv_mask] if cv_mask.sum() > 0 else None
+    )
+    depth_dl, depth_dl_rgb = estimate_monocular_depth_map(
+        working_bgr, masks=[dl_raw["mask"]] if dl_raw["mask"].sum() > 0 else None
+    )
+    depth_vis_bgr = cv2.cvtColor(depth_dl_rgb if dl_raw["mask"].sum() > 0 else depth_cv_rgb, cv2.COLOR_RGB2BGR)
 
     quant_cv = estimate_volume_and_nutrition(
         cv_mask,
@@ -138,6 +193,7 @@ def run_cv_studio_pipeline(
         cm_per_px=calib["cm_per_px"],
         dish_diameter_cm=dish_diameter_cm,
         depth_factor=depth_factor,
+        depth_map=depth_cv,
     )
     quant_dl = estimate_volume_and_nutrition(
         dl_raw["mask"],
@@ -145,6 +201,8 @@ def run_cv_studio_pipeline(
         cm_per_px=calib["cm_per_px"],
         dish_diameter_cm=dish_diameter_cm,
         depth_factor=depth_factor,
+        depth_map=depth_dl,
+        box=dl_raw.get("primary_box"),
     )
 
     views = {
@@ -160,6 +218,7 @@ def run_cv_studio_pipeline(
         "seg_aux": bgr_to_data_url(seg["aux_vis_bgr"]),
         "seg_binary_morph": bgr_to_data_url(seg["binary_morph_bgr"]),
         "shape_descriptors": bgr_to_data_url(shape_feats["shape_vis_bgr"]),
+        "depth_relief": bgr_to_data_url(depth_vis_bgr),
         "texture_lbp": bgr_to_data_url(texture_feats["lbp_vis_bgr"], max_side=560),
         "texture_hog": bgr_to_data_url(texture_feats["hog_vis_bgr"], max_side=560),
         "dl_overlay": bgr_to_data_url(dl_raw["overlay_bgr"]),
@@ -234,6 +293,7 @@ LAYER_SPECS = [
     ("seg_aux", "Bản đồ thuật toán"),
     ("seg_binary_morph", "Binary + Morph"),
     ("shape_descriptors", "Hull & Ellipse"),
+    ("depth_relief", "Độ nổi 3D Z(x,y)"),
     ("texture_lbp", "Kết cấu LBP"),
     ("texture_hog", "Hướng HOG"),
     ("dl_overlay", "Mask YOLOv8"),
