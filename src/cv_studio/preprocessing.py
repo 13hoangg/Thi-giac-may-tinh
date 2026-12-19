@@ -83,7 +83,8 @@ def apply_denoise(img_bgr: np.ndarray, method: str = "bilateral", strength: int 
     k = max(3, int(strength) | 1)
     if method == "bilateral":
         d = min(15, max(5, k))
-        sigma = float(max(20, k * 10))
+        # Khớp Báo cáo Mục 2.2.3 & Phụ lục A.1: d=5 -> sigmaColor = sigmaSpace = 28
+        sigma = float(max(20.0, round(28.0 * (d / 5.0), 1)))
         return cv2.bilateralFilter(img_bgr, d=d, sigmaColor=sigma, sigmaSpace=sigma)
     if method == "gaussian":
         return cv2.GaussianBlur(img_bgr, (k, k), 0)
@@ -103,13 +104,13 @@ def apply_unsharp_mask(img_bgr: np.ndarray, amount: float = 0.0, radius: float =
 
 def run_preprocessing(img_bgr: np.ndarray, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = cfg or {}
-    use_wb = bool(cfg.get("white_balance", True))
+    use_wb = bool(cfg.get("white_balance", False))
     gamma = float(cfg.get("gamma", 1.0))
     use_clahe = bool(cfg.get("clahe", True))
     clahe_clip = float(cfg.get("clahe_clip", 2.0))
     denoise_method = str(cfg.get("denoise_method", "bilateral"))
     denoise_strength = int(cfg.get("denoise_strength", 5))
-    sharpen_amount = float(cfg.get("sharpen_amount", 0.35))
+    sharpen_amount = float(cfg.get("sharpen_amount", 0.0))
 
     quality_before = compute_image_quality(img_bgr)
     out = img_bgr.copy()

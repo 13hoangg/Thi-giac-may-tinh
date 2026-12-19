@@ -45,81 +45,8 @@ table, th, td,
 [data-testid="stMetricLabel"] p,
 .nv-brand, .dish-photo-card, .bento-kpi-grid,
 .metric-grid-4, .energy-card, .macro-stack, .callout-card,
-.nv-table-wrap, .food-menu-grid, .section-bar, .zero-det-card, /* 9. CV STUDIO SWATCHES, CHIPS & HU MOMENTS */
-.cv-chip-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-    margin: 0.35rem 0 0.7rem 0;
-}
-.cv-chip {
-    background: #F8FAFC;
-    border: 1px solid var(--border-light);
-    border-radius: 6px;
-    padding: 0.22rem 0.58rem;
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: var(--ink-700);
-    font-variant-numeric: tabular-nums;
-}
-.cv-swatch-row {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 0.5rem;
-    margin-bottom: 0.85rem;
-}
-.cv-swatch-card {
-    background: #FFFFFF;
-    border: 1px solid var(--border-light);
-    border-radius: 9px;
-    padding: 0.45rem;
-    text-align: center;
-}
-.cv-swatch-box {
-    width: 100%;
-    height: 30px;
-    border-radius: 6px;
-    border: 1px solid rgba(15, 23, 42, 0.10);
-    margin-bottom: 0.3rem;
-}
-.cv-swatch-hex {
-    font-size: 0.76rem;
-    font-weight: 700;
-    color: var(--ink-900);
-    font-variant-numeric: tabular-nums;
-}
-.cv-swatch-pct {
-    font-size: 0.74rem;
-    color: var(--ink-500);
-    font-variant-numeric: tabular-nums;
-}
-.cv-hu-grid {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 0.4rem;
-    margin-top: 0.55rem;
-}
-.cv-hu-cell {
-    background: #F8FAFC;
-    border: 1px solid var(--border-light);
-    border-radius: 8px;
-    padding: 0.45rem 0.35rem;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-}
-.cv-hu-lbl {
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: var(--ink-500);
-}
-.cv-hu-val {
-    font-size: 0.83rem;
-    font-weight: 700;
-    color: var(--ink-900);
-    margin-top: 0.12rem;
-}
-
-.nv-footer {
+.nv-table-wrap, .food-menu-grid, .section-bar, .zero-det-card,
+.cv-chip-row, .cv-swatch-row, .cv-hu-grid, .nv-footer {
     font-family: var(--font-inter);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
@@ -299,7 +226,8 @@ header[data-testid="stHeader"] a {
 .st-key-cv_hist_space [data-testid="stButtonGroup"],
 .st-key-verify_case_nav [data-testid="stButtonGroup"],
 .st-key-cfg_clahe_mode [data-testid="stButtonGroup"],
-.st-key-cfg_rot [data-testid="stButtonGroup"] {
+.st-key-cfg_rot [data-testid="stButtonGroup"],
+.st-key-mae_source_mode [data-testid="stButtonGroup"] {
     background: transparent !important;
     padding: 0 !important;
     border: none !important;
@@ -310,7 +238,8 @@ header[data-testid="stHeader"] a {
 .st-key-cv_hist_space [role="radiogroup"],
 .st-key-verify_case_nav [role="radiogroup"],
 .st-key-cfg_clahe_mode [role="radiogroup"],
-.st-key-cfg_rot [role="radiogroup"] {
+.st-key-cfg_rot [role="radiogroup"],
+.st-key-mae_source_mode [role="radiogroup"] {
     background: #F1F5F9 !important;
     padding: 3px !important;
     border-radius: 9px !important;
@@ -322,7 +251,8 @@ header[data-testid="stHeader"] a {
 .st-key-cv_hist_space button[data-variant="segmented_control"],
 .st-key-verify_case_nav button[data-variant="segmented_control"],
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"],
-.st-key-cfg_rot button[data-variant="segmented_control"] {
+.st-key-cfg_rot button[data-variant="segmented_control"],
+.st-key-mae_source_mode button[data-variant="segmented_control"] {
     background: transparent !important;
     border: none !important;
     outline: none !important;
@@ -340,7 +270,8 @@ header[data-testid="stHeader"] a {
 .st-key-cv_hist_space button[data-variant="segmented_control"] p,
 .st-key-verify_case_nav button[data-variant="segmented_control"] p,
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"] p,
-.st-key-cfg_rot button[data-variant="segmented_control"] p {
+.st-key-cfg_rot button[data-variant="segmented_control"] p,
+.st-key-mae_source_mode button[data-variant="segmented_control"] p {
     color: var(--ink-500) !important;
     font-weight: 600 !important;
     font-size: 0.81rem !important;
@@ -356,7 +287,9 @@ header[data-testid="stHeader"] a {
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"][aria-checked="true"],
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"][data-selected="true"],
 .st-key-cfg_rot button[data-variant="segmented_control"][aria-checked="true"],
-.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"] {
+.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"],
+.st-key-mae_source_mode button[data-variant="segmented_control"][aria-checked="true"],
+.st-key-mae_source_mode button[data-variant="segmented_control"][data-selected="true"] {
     background: #FFFFFF !important;
     color: var(--ink-900) !important;
     border: none !important;
@@ -376,12 +309,22 @@ header[data-testid="stHeader"] a {
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"][aria-checked="true"] p,
 .st-key-cfg_clahe_mode button[data-variant="segmented_control"][data-selected="true"] p,
 .st-key-cfg_rot button[data-variant="segmented_control"][aria-checked="true"] p,
-.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"] p {
+.st-key-cfg_rot button[data-variant="segmented_control"][data-selected="true"] p,
+.st-key-mae_source_mode button[data-variant="segmented_control"][aria-checked="true"] p,
+.st-key-mae_source_mode button[data-variant="segmented_control"][data-selected="true"] p {
     color: var(--ink-900) !important;
     font-weight: 600 !important;
 }
 
 /* Quick Sample Pills & Verification Defect Pills */
+.st-key-cv_sample_pills [role="radiogroup"] {
+    flex-wrap: wrap !important;
+    gap: 0.32rem !important;
+}
+.st-key-cv_sample_pills button {
+    padding: 0.24rem 0.58rem !important;
+    font-size: 0.80rem !important;
+}
 .st-key-quick_sample_pills button[aria-checked="true"],
 .st-key-quick_sample_pills button[data-selected="true"],
 .st-key-cv_sample_pills button[aria-checked="true"],
