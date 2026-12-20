@@ -1745,38 +1745,74 @@ class FoodSegmenter:
                 "blur_warning": bool(capture_diag.get("is_severe_blur", False)),
             })
 
-        # Lọc bỏ đĩa rau sống phụ hoặc cụm trùng lặp ở chế độ đơn món (hũ gia vị / đĩa rau muống chẻ bên cạnh tô món nước)
+        # Lọc bỏ đĩa rau sống ăn kèm thuần xanh hoặc cụm trùng lặp ở chế độ đơn món
         if len(detections) >= 2:
             hsv_cls = cv2.cvtColor(cls_img, cv2.COLOR_BGR2HSV)
             soup_keys = {"pho", "bun_bo_hue", "bun_rieu"}
+            red_soup_keys = {"bun_bo_hue", "bun_rieu"}
             soup_dets = [d for d in detections if _normalize_cls_key(d["class_name"]) in soup_keys]
             has_bowl_soup = any(d.get("container_mask") is not None for d in soup_dets)
             max_soup_area = max((int((d["mask"] > 0).sum()) for d in soup_dets), default=0)
 
-            def _soup_color_stats(det):
+            def _dish_color_stats(det):
                 m_b = det["mask"] > 0
                 if not m_b.any():
-                    return 0.0, 0.0
+                    return 0.0, 0.0, 0.0
                 H_d = hsv_cls[:, :, 0][m_b]
                 S_d = hsv_cls[:, :, 1][m_b]
+                V_d = hsv_cls[:, :, 2][m_b]
+                tot_green = float(np.mean((H_d >= 32) & (H_d <= 90) & (S_d >= 42) & (V_d >= 35)))
                 sat_m = S_d >= 38
                 if int(sat_m.sum()) < 50:
-                    return 0.0, 0.0
+                    return 0.0, 0.0, tot_green
                 H_sat = H_d[sat_m]
                 return (
                     float(np.mean((H_sat >= 34) & (H_sat <= 88))),
                     float(np.mean((H_sat <= 28) | (H_sat >= 158))),
+                    tot_green,
                 )
 
-            soup_stats = {id(d): _soup_color_stats(d) for d in soup_dets}
-            has_other_warm_soup = len(soup_dets) >= 2 and any(ws >= 0.22 for _, ws in soup_stats.values())
+            all_stats = {id(d): _dish_color_stats(d) for d in detections}
+            has_other_warm_soup = len(soup_dets) >= 2 and any(all_stats[id(sd)][1] >= 0.22 for sd in soup_dets)
+
+            def _is_raw_herb_garnish_plate(det):
+                """
+                Nhận diện đĩa rau sống / xà lách ăn kèm bị bộ phân loại tập đóng 10 lớp ép nhầm thành món chính
+                (ví dụ đĩa rau xanh 1.6% cạnh mẹt Bánh bèo bị ép thành Bún bò Huế 56% với a*=-13.9, đỏ-cam 2%):
+                  - Vật lý màu sắc: lá rau thuần xanh (mean a* <= -6.0/-8.0, đỏ-cam <= 6-8%, tỷ lệ xanh lá cao,
+                    hầu như không có sắc ấm của nước dùng đỏ/thịt/tôm/bánh).
+                  - Bảo vệ tuyệt đối tô Phở nhiều hành lá (diện tích lớn >= 8% khung, nhãn Phở) và Gỏi cuốn/Bánh cuốn
+                    (có sắc ấm/tôm thịt đỏ-cam >= 19%).
+                """
+                k_d = _normalize_cls_key(det["class_name"])
+                gs, ws, tot_g = all_stats.get(id(det), (0.0, 0.0, 0.0))
+                bc = det.get("broth_chroma") or {}
+                mean_a = float(bc.get("mean_a", 0.0))
+                red_org = float(bc.get("red_orange_pct", 100.0))
+                a_pct = float(det.get("area_pct", 100.0))
+                cf = float(det.get("confidence", 1.0))
+
+                # 1) Mâu thuẫn vật lý trực tiếp với nhóm món nước đỏ (Bún bò Huế / Bún riêu):
+                #    nước dùng đỏ-cam thật luôn có a* > 0 và red_orange >> 8%; vùng nhỏ thuần xanh lá chắc chắn là rau sống
+                if k_d in red_soup_keys and a_pct < 12.0 and cf < 0.85 and mean_a <= -6.0 and red_org <= 8.0 and (gs >= 0.50 or tot_g >= 0.40):
+                    return True
+                # 2) Đĩa rau sống ăn kèm cỡ nhỏ (< 6% khung) thuần lá xanh khi trong ảnh đã có món chính khác rõ ràng
+                #    (bảo vệ tô Phở lớn >= 8% trên Tray2/Tray3 và Gỏi cuốn/Bánh cuốn có sắc ấm đỏ-cam >= 19%)
+                if a_pct < 6.0 and mean_a <= -8.0 and red_org <= 6.0 and ws < 0.12 and (tot_g >= 0.45 or gs >= 0.65):
+                    if cf < 0.78 or (mean_a <= -12.0 and tot_g >= 0.50):
+                        return True
+                return False
+
+            non_herb_exists = any(not _is_raw_herb_garnish_plate(d) for d in detections)
 
             cleaned_dets = []
             for d in detections:
                 k_d = _normalize_cls_key(d["class_name"])
                 d_area = int((d["mask"] > 0).sum())
+                if non_herb_exists and _is_raw_herb_garnish_plate(d):
+                    continue
                 if k_d in soup_keys:
-                    gs, ws = soup_stats.get(id(d), (0.0, 0.0))
+                    gs, ws, _ = all_stats.get(id(d), (0.0, 0.0, 0.0))
                     # Chỉ loại đĩa rau sống thuần xanh khi ĐÃ có ít nhất 1 tô món nước có nước dùng/thịt khác trong ảnh
                     # (tránh cắt nhầm tô Phở nhiều hành lá trên mâm nhiều món như Phở + Cơm tấm)
                     if has_other_warm_soup and gs >= 0.58 and ws < 0.15:
